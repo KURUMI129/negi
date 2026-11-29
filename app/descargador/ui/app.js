@@ -4,7 +4,8 @@
 const $ = (id) => document.getElementById(id);
 const api = () => window.pywebview.api;
 
-const estado = { vista: null, url: "", pidiendo: 0, ultimoArchivo: "", copiadoVisto: "" };
+const estado = { vista: null, url: "", pidiendo: 0, ultimoArchivo: "", copiadoVisto: "", celebrar: true };
+const TEMAS = ["miku-teto", "clasico"];
 const PARTES = { video: "Descargando video", audio: "Descargando audio" };
 const PASOS = {
   Merger: "Uniendo imagen y sonido…", ExtractAudio: "Convirtiendo a MP3…",
@@ -107,7 +108,7 @@ async function pedirVista(url) {
   if (!url || url === estado.url) return;
   estado.url = url;
   mostrarError("");
-  $("panel-listo").hidden = true;
+  ocultarListo();
   limpiarVista();
   if (!pareceEnlace(url)) {
     $("enlace").setAttribute("aria-invalid", "true");
@@ -175,7 +176,7 @@ async function encolar(ahora) {
   if (!id) { mostrarError("No se pudo agregar. Revisa el enlace."); return; }
   if (!ahora) aviso(`Agregado a la cola: ${estado.vista.titulo}`);
   // Listo para pegar el siguiente enlace.
-  $("enlace").value = ""; estado.url = ""; limpiarVista(); $("panel-listo").hidden = true;
+  $("enlace").value = ""; estado.url = ""; limpiarVista(); ocultarListo();
   $("enlace").focus();
 }
 
@@ -289,6 +290,27 @@ function ponerProgreso(e) {
   est.textContent = partes.join(" · ");
 }
 
+// ---------- tema y celebración de Miku y Teto ----------
+function aplicarTema(nombre) {
+  document.documentElement.dataset.tema = TEMAS.includes(nombre) ? nombre : TEMAS[0];
+  const radio = document.querySelector(`input[name=tema][value="${document.documentElement.dataset.tema}"]`);
+  if (radio) radio.checked = true;
+}
+
+function ocultarListo() {
+  $("panel-listo").hidden = true;
+  $("fiesta").classList.remove("fiesta-activa");
+}
+
+function celebrar() {
+  const fiesta = $("fiesta");
+  fiesta.hidden = !estado.celebrar;
+  fiesta.classList.remove("fiesta-activa");
+  if (!estado.celebrar) return;
+  void fiesta.offsetWidth;  // reinicia la animación aunque ya se estuviera reproduciendo
+  fiesta.classList.add("fiesta-activa");
+}
+
 window.alEvento = (e) => {
   switch (e.tipo) {
     case "cola": pintarCola(e.elementos); break;
@@ -302,6 +324,7 @@ window.alEvento = (e) => {
           ? `${e.cantidad} videos guardados` + (e.incompleta ? " (algunos no se pudieron descargar)" : "")
           : nombreArchivo(e.archivo);
         $("panel-listo").hidden = false;
+        celebrar();
       } else {
         aviso(`✓ Listo: ${e.titulo}`);
       }
@@ -437,6 +460,21 @@ async function iniciar() {
   if (sub) sub.checked = true;
   $("aviso-cerrada").checked = info.aviso_cerrada !== "no";
   $("aviso-cerrada").addEventListener("change", (ev) => api().cambiar_aviso_cerrada(ev.target.checked));
+  aplicarTema(info.tema);
+  document.querySelectorAll("input[name=tema]").forEach((r) => r.addEventListener("change", async (ev) => {
+    if (!ev.target.checked) return;
+    aplicarTema(ev.target.value);
+    if (!(await api().cambiar_tema(ev.target.value))) aplicarTema(TEMAS[0]);
+  }));
+  estado.celebrar = info.celebrar !== "no";
+  $("celebrar").checked = estado.celebrar;
+  $("fiesta").hidden = !estado.celebrar;
+  $("celebrar").addEventListener("change", (ev) => {
+    estado.celebrar = ev.target.checked;
+    $("fiesta").hidden = !estado.celebrar;
+    if (!estado.celebrar) $("fiesta").classList.remove("fiesta-activa");
+    api().cambiar_celebracion(ev.target.checked);
+  });
   ajustarCalidades();
   pintarCola(await api().cola());
   await revisarPortapapeles();
@@ -480,7 +518,7 @@ $("btn-reproducir").addEventListener("click", async () => {
 });
 $("btn-abrir").addEventListener("click", () => api().abrir_carpeta(estado.ultimoArchivo));
 $("btn-otro").addEventListener("click", () => {
-  $("enlace").value = ""; estado.url = ""; limpiarVista(); $("panel-listo").hidden = true; $("enlace").focus();
+  $("enlace").value = ""; estado.url = ""; limpiarVista(); ocultarListo(); $("enlace").focus();
 });
 $("tab-descargar").addEventListener("click", () => elegirPestana("descargar"));
 $("tab-historial").addEventListener("click", () => elegirPestana("historial"));
