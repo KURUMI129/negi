@@ -26,6 +26,7 @@ Solo pasa la primera vez.
 - Avisa antes de descargar si no hay espacio suficiente.
 - Historial de lo descargado, con Reproducir y Abrir carpeta.
 - Aviso cuando termina, aunque la ventana esté minimizada.
+- Diseño Miku × Teto (o Clásico, en Ajustes) y una pequeña celebración de las dos al terminar las descargas.
 
 Descarga solo contenido que tengas derecho a guardar.
 
@@ -35,6 +36,9 @@ Descarga solo contenido que tengas derecho a guardar.
 - Ícono basado en la ilustración oficial de **Hatsune Miku, © Crypton Future Media, Inc. 2007**,
   con licencia [CC BY-NC 3.0](https://creativecommons.org/licenses/by-nc/3.0/): Negi es gratuita y
   **no se puede vender**.
+- **Kasane Teto © Sen / TWINDRILL**, usada según sus
+  [reglas para personajes](https://kasaneteto.jp/guideline/character.html) (obras sin fines de lucro).
+  Las figuras chibi de Miku y Teto son dibujos originales hechos para Negi.
 - Incluye sin modificar [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense),
   [ffmpeg](https://ffmpeg.org) (GPL, compilación de [gyan.dev](https://www.gyan.dev/ffmpeg/builds/);
   código fuente en ffmpeg.org) y [deno](https://deno.com) (MIT).

@@ -3,7 +3,7 @@
 ; El AppId no cambia: instalar Negi encima del antiguo "Descargador de Videos" lo actualiza.
 
 #define Nombre "Negi"
-#define Version "1.4.1"
+#define Version "1.5.0"
 #define Exe "Negi.exe"
 
 [Setup]
@@ -42,6 +42,7 @@ Source: "{#Build}\dist\Negi\*"; DestDir: "{app}"; Flags: ignoreversion recursesu
 Source: "{#Build}\herramientas\*"; DestDir: "{app}\herramientas"; Flags: ignoreversion
 Source: "{#Build}\licencias\*"; DestDir: "{app}\licencias"; Flags: ignoreversion
 Source: "arte\LICENCIA-miku.txt"; DestDir: "{app}\licencias"; DestName: "icono-hatsune-miku-LICENCIA.txt"; Flags: ignoreversion
+Source: "arte\LICENCIA-teto.txt"; DestDir: "{app}\licencias"; DestName: "personaje-kasane-teto.txt"; Flags: ignoreversion
 Source: "LEEME.txt"; DestDir: "{app}"; DestName: "LÉEME.txt"; Flags: ignoreversion
 
 [Icons]

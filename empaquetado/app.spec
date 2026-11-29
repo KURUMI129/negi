@@ -9,13 +9,13 @@ RAIZ = os.path.abspath(os.path.join(SPECPATH, ".."))
 APP = os.path.join(RAIZ, "app")
 
 version = VSVersionInfo(
-    ffi=FixedFileInfo(filevers=(1, 4, 1, 0), prodvers=(1, 4, 1, 0)),
+    ffi=FixedFileInfo(filevers=(1, 5, 0, 0), prodvers=(1, 5, 0, 0)),
     kids=[
         StringFileInfo([StringTable("040A04B0", [
             StringStruct("FileDescription", "Negi - Descargador de videos"),
             StringStruct("ProductName", "Negi"),
-            StringStruct("FileVersion", "1.4.1"),
-            StringStruct("ProductVersion", "1.4.1"),
+            StringStruct("FileVersion", "1.5.0"),
+            StringStruct("ProductVersion", "1.5.0"),
             StringStruct("OriginalFilename", "Negi.exe"),
         ])]),
         VarFileInfo([VarStruct("Translation", [0x040A, 1200])]),

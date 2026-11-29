@@ -3,6 +3,6 @@
 El nombre viene de "negi" (ネギ, cebollín), el objeto icónico de Hatsune Miku.
 """
 
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 NOMBRE = "Negi"
 LEMA = "Descargador de videos"
