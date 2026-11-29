@@ -509,4 +509,23 @@ $("btn-actualizar").addEventListener("click", async () => {
   }
 });
 
+// ---------- Más opciones (plegable): recordar si quedó abierto y resumir lo elegido ----------
+function resumirOpciones() {
+  const partes = [];
+  const s = document.querySelector("input[name=subtitulos]:checked");
+  if (s && s.value !== "no" && modo() !== "mp3") partes.push(s.value === "dentro" ? "Subtítulos dentro" : "Subtítulos aparte");
+  const d = $("desde").value.trim(), h = $("hasta").value.trim();
+  if (d || h) partes.push(`Recorte ${d || "0:00"}–${h || "final"}`);
+  $("mas-resumen").textContent = partes.length ? `· ${partes.join(" · ")}` : "";
+}
+try { $("mas-opciones").open = localStorage.getItem("negi.masOpciones") === "1"; } catch { /* sin almacenamiento */ }
+$("mas-opciones").addEventListener("toggle", () => {
+  try { localStorage.setItem("negi.masOpciones", $("mas-opciones").open ? "1" : "0"); } catch { /* sin almacenamiento */ }
+});
+for (const el of document.querySelectorAll("input[name=subtitulos], input[name=modo], #desde, #hasta")) {
+  el.addEventListener("input", resumirOpciones);
+  el.addEventListener("change", resumirOpciones);
+}
+resumirOpciones();
+
 window.addEventListener("pywebviewready", iniciar);

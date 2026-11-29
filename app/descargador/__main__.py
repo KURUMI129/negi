@@ -41,9 +41,12 @@ def main() -> None:
         return
 
     api = Api()
+    from . import ventana as ventana_cfg
+    ancho, alto = ventana_cfg.tamano_ventana(*ventana_cfg.area_de_trabajo())  # siempre cabe en la pantalla
     ventana = webview.create_window(
         NOMBRE, url=str(rutas.dir_ui() / "index.html"), js_api=api,
-        width=580, height=760, min_size=(480, 640), background_color="#F3F5F6", text_select=False)
+        width=ancho, height=alto, min_size=(ventana_cfg.ANCHO_MIN, ventana_cfg.ALTO_MIN),
+        background_color="#F3F5F6", text_select=False)
     api._conectar(ventana)
 
     def al_cerrar():
