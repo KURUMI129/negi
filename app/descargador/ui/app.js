@@ -293,6 +293,7 @@ function ponerProgreso(e) {
 // ---------- tema y celebración de Miku y Teto ----------
 function aplicarTema(nombre) {
   document.documentElement.dataset.tema = TEMAS.includes(nombre) ? nombre : TEMAS[0];
+  try { localStorage.setItem("negi.tema", document.documentElement.dataset.tema); } catch (e) { /* sin almacenamiento */ }
   const radio = document.querySelector(`input[name=tema][value="${document.documentElement.dataset.tema}"]`);
   if (radio) radio.checked = true;
 }
@@ -449,6 +450,7 @@ function abrirAjustes(abrir) {
 // ---------- arranque ----------
 async function iniciar() {
   const info = await api().info();
+  aplicarTema(info.tema);
   $("v-app").textContent = info.version;
   $("carpeta").textContent = info.carpeta;
   $("carpeta").title = info.carpeta;
@@ -460,11 +462,11 @@ async function iniciar() {
   if (sub) sub.checked = true;
   $("aviso-cerrada").checked = info.aviso_cerrada !== "no";
   $("aviso-cerrada").addEventListener("change", (ev) => api().cambiar_aviso_cerrada(ev.target.checked));
-  aplicarTema(info.tema);
   document.querySelectorAll("input[name=tema]").forEach((r) => r.addEventListener("change", async (ev) => {
     if (!ev.target.checked) return;
+    const anterior = document.documentElement.dataset.tema;
     aplicarTema(ev.target.value);
-    if (!(await api().cambiar_tema(ev.target.value))) aplicarTema(TEMAS[0]);
+    if (!(await api().cambiar_tema(ev.target.value))) aplicarTema(anterior);
   }));
   estado.celebrar = info.celebrar !== "no";
   $("celebrar").checked = estado.celebrar;
@@ -473,6 +475,7 @@ async function iniciar() {
     estado.celebrar = ev.target.checked;
     $("fiesta").hidden = !estado.celebrar;
     if (!estado.celebrar) $("fiesta").classList.remove("fiesta-activa");
+    else if (!$("panel-listo").hidden) celebrar();
     api().cambiar_celebracion(ev.target.checked);
   });
   ajustarCalidades();

@@ -336,7 +336,9 @@ class Api:
         return True
 
     def cambiar_celebracion(self, activo) -> bool:
-        """Ajustes: celebración de Miku y Teto al terminar la cola."""
+        """Ajustes: celebración de Miku y Teto al terminar la cola. Solo acepta verdadero/falso."""
+        if not isinstance(activo, bool):
+            return False
         self._ajustes["celebrar"] = "si" if activo else "no"
         self._guardar()
         return True

@@ -374,10 +374,7 @@ input[type=url][aria-invalid=true] { border-bottom-color: var(--peligro); }
   content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 6px; border-radius: 3px; opacity: .9;
   background: conic-gradient(from 135deg at 50% 0, var(--rosa) 90deg, var(--acento) 0) 0 0 / 12px 6px;
 }
-:root:not([data-tema="clasico"]) .marca h1 {
-  background: linear-gradient(90deg, var(--acento), var(--rosa)); -webkit-background-clip: text; background-clip: text;
-  color: transparent; font-weight: 700;
-}
+:root:not([data-tema="clasico"]) .marca h1 { color: var(--acento); font-weight: 700; }
 :root:not([data-tema="clasico"]) .btn-grande:not(.btn-cola) {
   background: linear-gradient(100deg, var(--acento) 0%, var(--acento) 35%, var(--rosa) 100%);
   color: var(--sobre-acento); box-shadow: var(--sombra-boton);
@@ -420,12 +417,12 @@ input[type=url][aria-invalid=true] { border-bottom-color: var(--peligro); }
 
 @keyframes entra-miku {
   0% { transform: translate(-22px, 0); opacity: 0; }
-  55% { transform: translate(-4px, -20px); opacity: 1; }
+  55% { transform: translate(-4px, -20px); opacity: 1; animation-timing-function: cubic-bezier(.55, 0, .85, .3); }  /* cae con peso */
   100% { transform: translate(0, 0); opacity: 1; }
 }
 @keyframes entra-teto {
   0% { transform: translate(22px, 0); opacity: 0; }
-  55% { transform: translate(4px, -20px); opacity: 1; }
+  55% { transform: translate(4px, -20px); opacity: 1; animation-timing-function: cubic-bezier(.55, 0, .85, .3); }  /* cae con peso */
   100% { transform: translate(0, 0); opacity: 1; }
 }
 @keyframes choque-miku { 0% { transform: rotate(0); } 32%, 58% { transform: rotate(-118deg); } 100% { transform: rotate(0); } }

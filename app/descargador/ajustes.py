@@ -15,6 +15,7 @@ MODOS = ("max", "mp4", "mp3")
 CALIDADES = ("", "2160", "1440", "1080", "720", "480", "320", "192", "128")
 TEMAS = ("miku-teto", "clasico")  # el primero es el de fábrica
 SI_NO = ("si", "no")
+LARGO_MAXIMO = 64
 _candado = threading.Lock()
 
 # {374DE290-123F-4565-9164-39C4925E467B} = carpeta "Descargas" de Windows
@@ -59,6 +60,9 @@ def cargar() -> dict:
         a["modo"] = "max"
     if a["calidad"] not in CALIDADES:
         a["calidad"] = ""
+    for clave in ("ultima_revision", "ultima_avisada"):  # textos libres: nada enorme llega a la ventana
+        if len(a[clave]) > LARGO_MAXIMO:
+            a[clave] = ""
     if a["tema"] not in TEMAS:
         a["tema"] = TEMAS[0]
     if a["celebrar"] not in SI_NO:

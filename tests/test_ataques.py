@@ -236,3 +236,11 @@ def test_la_interfaz_solo_acepta_temas_de_la_lista():
     # innerHTML solo con texto fijo, nunca con datos
     for linea in re.findall(r"innerHTML\s*=\s*(.+)", js):
         assert re.fullmatch(r"'[^'`$]*';", linea.strip()), linea
+
+
+def test_ataque_textos_libres_enormes_no_llegan_a_la_ventana(datos):
+    datos.mkdir(parents=True, exist_ok=True)
+    (datos / "ajustes.json").write_text(json.dumps({"ultima_revision": "9" * 20_000_000, "ultima_avisada": "1" * 500}),
+                                        encoding="utf-8")
+    info = Api().info()
+    assert info["ultima_revision"] == "" and info["ultima_avisada"] == "" and len(json.dumps(info)) < 5_000

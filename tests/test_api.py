@@ -94,5 +94,6 @@ def test_api_cambiar_celebracion(datos):
     assert api.info()["celebrar"] == "si"
     assert api.cambiar_celebracion(False) is True and ajustes.cargar()["celebrar"] == "no"
     assert api.cambiar_celebracion(True) is True and api.info()["celebrar"] == "si"
-    assert api.cambiar_celebracion("no") is True and api.info()["celebrar"] == "si"  # texto no vacío = encendido
-    assert api.cambiar_celebracion(0) is True and api.info()["celebrar"] == "no"
+    for malo in ("no", "false", 0, 1, None, [True]):
+        assert api.cambiar_celebracion(malo) is False
+    assert api.info()["celebrar"] == "si"
