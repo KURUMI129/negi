@@ -195,3 +195,44 @@ def test_ataque_inundar_la_cola(api, monkeypatch):
     resultados = [api.agregar_a_cola(f"https://x.com/{i}", "max", "") for i in range(5000)]
     assert len(agregados) <= Api.MAX_COLA
     assert resultados[-1] is None
+
+
+# ---- Tanda Miku × Teto: ajustes de apariencia manipulados ----
+import json
+import re
+from pathlib import Path
+
+def test_ataque_ajustes_json_enorme_no_rompe_el_arranque(datos):
+    from descargador import ajustes
+    datos.mkdir(parents=True, exist_ok=True)
+    (datos / "ajustes.json").write_text('{"tema": "' + "A" * 10_000_000 + '", "celebrar": "si"}', encoding="utf-8")
+    a = ajustes.cargar()
+    assert a["tema"] == "miku-teto" and len(json.dumps(a)) < 5_000
+
+
+def test_ataque_ajustes_json_con_tipos_y_claves_raras(datos):
+    from descargador import ajustes
+    datos.mkdir(parents=True, exist_ok=True)
+    (datos / "ajustes.json").write_text(json.dumps({
+        "tema": {"__proto__": "clasico"}, "celebrar": True, "__class__": "x", "tema ": "clasico",
+        "carpeta": ["C:\\"]}), encoding="utf-8")
+    a = ajustes.cargar()
+    assert a["tema"] == "miku-teto" and a["celebrar"] == "si"
+    assert "__class__" not in a and "tema " not in a
+
+
+def test_ataque_cambiar_tema_desde_la_ventana_con_basura(datos):
+    api = Api()
+    for malo in ("clasico; background:url(//evil)", "miku-teto\n", " clasico", "CLASICO", "\u200bclasico",
+                 "clasico\"><script>", 1e309, True, b"clasico", object()):
+        assert api.cambiar_tema(malo) is False
+    assert api.info()["tema"] == "miku-teto"
+
+
+def test_la_interfaz_solo_acepta_temas_de_la_lista():
+    js = (Path(__file__).resolve().parent.parent / "app" / "descargador" / "ui" / "app.js").read_text(encoding="utf-8")
+    assert 'const TEMAS = ["miku-teto", "clasico"];' in js
+    assert "TEMAS.includes(nombre) ? nombre : TEMAS[0]" in js
+    # innerHTML solo con texto fijo, nunca con datos
+    for linea in re.findall(r"innerHTML\s*=\s*(.+)", js):
+        assert re.fullmatch(r"'[^'`$]*';", linea.strip()), linea
