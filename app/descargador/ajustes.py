@@ -13,6 +13,8 @@ from . import rutas
 MODOS = ("max", "mp4", "mp3")
 # "" = la máxima disponible. Video: alto en píxeles. Audio MP3: kbps.
 CALIDADES = ("", "2160", "1440", "1080", "720", "480", "320", "192", "128")
+TEMAS = ("miku-teto", "clasico")  # el primero es el de fábrica
+SI_NO = ("si", "no")
 _candado = threading.Lock()
 
 # {374DE290-123F-4565-9164-39C4925E467B} = carpeta "Descargas" de Windows
@@ -37,7 +39,8 @@ def carpeta_descargas() -> str:
 
 def _por_defecto() -> dict:
     return {"carpeta": carpeta_descargas(), "modo": "max", "calidad": "", "ultima_revision": "",
-            "subtitulos": "no", "aviso_cerrada": "si", "ultima_avisada": ""}
+            "subtitulos": "no", "aviso_cerrada": "si", "ultima_avisada": "",
+            "tema": TEMAS[0], "celebrar": "si"}
 
 
 def _archivo() -> Path:
@@ -56,6 +59,10 @@ def cargar() -> dict:
         a["modo"] = "max"
     if a["calidad"] not in CALIDADES:
         a["calidad"] = ""
+    if a["tema"] not in TEMAS:
+        a["tema"] = TEMAS[0]
+    if a["celebrar"] not in SI_NO:
+        a["celebrar"] = "si"
     if not Path(a["carpeta"]).is_dir():
         a["carpeta"] = _por_defecto()["carpeta"]
     return a

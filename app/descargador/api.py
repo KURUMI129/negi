@@ -326,6 +326,21 @@ class Api:
         threading.Thread(target=trabajo, daemon=True).start()
         return None
 
+    # --- apariencia --------------------------------------------------------
+    def cambiar_tema(self, nombre) -> bool:
+        """Ajustes: "miku-teto" o "clasico". Cualquier otro valor se rechaza sin guardar."""
+        if not isinstance(nombre, str) or nombre not in ajustes.TEMAS:
+            return False
+        self._ajustes["tema"] = nombre
+        self._guardar()
+        return True
+
+    def cambiar_celebracion(self, activo) -> bool:
+        """Ajustes: celebración de Miku y Teto al terminar la cola."""
+        self._ajustes["celebrar"] = "si" if activo else "no"
+        self._guardar()
+        return True
+
     # --- revisión automática al abrir ------------------------------------
     def cambiar_aviso_cerrada(self, activo: bool) -> bool:
         """Casilla de Ajustes: avisar de versiones nuevas aunque Negi esté cerrada (tarea diaria de Windows)."""

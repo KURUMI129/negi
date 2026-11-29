@@ -75,3 +75,24 @@ def test_api_rechaza_calidad_o_modo_invalido(datos):
     assert api.agregar_a_cola("https://x.com/v", "max", "9999") is None
     assert api.agregar_a_cola("https://x.com/v", "raro", "") is None
     assert api.cola() == []
+
+
+def test_api_cambiar_tema(datos):
+    from descargador import ajustes
+    api = Api()
+    assert api.info()["tema"] == "miku-teto"
+    assert api.cambiar_tema("clasico") is True
+    assert api.info()["tema"] == "clasico" and ajustes.cargar()["tema"] == "clasico"
+    for malo in ("hacker", "", "<b>", 123, None, ["clasico"], {"x": 1}):
+        assert api.cambiar_tema(malo) is False
+    assert api.info()["tema"] == "clasico"
+
+
+def test_api_cambiar_celebracion(datos):
+    from descargador import ajustes
+    api = Api()
+    assert api.info()["celebrar"] == "si"
+    assert api.cambiar_celebracion(False) is True and ajustes.cargar()["celebrar"] == "no"
+    assert api.cambiar_celebracion(True) is True and api.info()["celebrar"] == "si"
+    assert api.cambiar_celebracion("no") is True and api.info()["celebrar"] == "si"  # texto no vacío = encendido
+    assert api.cambiar_celebracion(0) is True and api.info()["celebrar"] == "no"
