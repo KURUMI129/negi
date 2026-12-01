@@ -90,3 +90,67 @@ def test_aviso_es_popover_para_verse_sobre_ajustes():
     assert 'popover="manual"' in etiqueta and 'role="status"' in etiqueta
     cuerpo = re.search(r"function aviso\(texto\) \{(.*?)\n\}", leer_ui("app.js"), re.S).group(1)
     assert "showPopover()" in cuerpo and "hidePopover()" in cuerpo
+
+
+# --- Tanda 2.2 (break-ui): datos extremos y lector de pantalla ---
+
+def _funcion_js(nombre: str) -> str:
+    js = leer_ui("app.js")
+    encontrado = re.search(r"^(?:async )?function " + nombre + r"\(.*?\n\}", js, re.S | re.M)
+    assert encontrado, f"falta function {nombre} en app.js"
+    return encontrado.group(0)
+
+
+def _correr_js(codigo: str) -> str:
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node no está instalado")
+    return subprocess.run([node, "-e", codigo], capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.mark.parametrize("n, esperado", [(1, "1 video"), (2, "2 videos"), (5000, "5,000 videos"), (0, "0 videos"), ("undefined", "0 videos")])
+def test_cantidad_de_videos_en_singular_y_plural(n, esperado):
+    salida = _correr_js(_funcion_js("contarVideos") + f"\nprocess.stdout.write(contarVideos({n}))")
+    assert salida == esperado
+    sin_funcion = leer_ui("app.js").replace(_funcion_js("contarVideos"), "")
+    assert not re.search(r"\$\{[^}]*\}\s+videos", sin_funcion), "queda un plural fijo"
+
+
+@pytest.mark.parametrize("selector", [".mensaje", ".aviso"])
+def test_textos_sin_espacios_se_parten(selector):
+    """Un enlace largo dentro de un error ensanchaba la ventana de 480 a 514 px."""
+    assert "overflow-wrap: anywhere" in _bloque(leer_ui("estilos.css"), selector)
+
+
+def test_barras_de_progreso_dicen_de_que_video_son():
+    js = _funcion_js("crearElemento")
+    assert re.search(r'barra\.setAttribute\("aria-label", `[^`]*\$\{e\.titulo\}', js)
+
+
+def test_barra_indeterminada_no_anuncia_un_valor_viejo():
+    assert 'removeAttribute("aria-valuenow")' in _funcion_js("ponerProgreso")
+
+
+def test_titulos_con_direccion_automatica():
+    """Títulos en árabe o hebreo se alinean y recortan del lado correcto."""
+    assert 'id="vista-titulo" dir="auto"' in leer_ui("index.html")
+    for funcion in ("crearElemento", "cargarHistorial"):
+        assert 'titulo.dir = "auto"' in _funcion_js(funcion)
+
+
+def test_canal_largo_no_esconde_duracion_ni_tamano():
+    html, css = leer_ui("index.html"), leer_ui("estilos.css")
+    assert re.search(r'id="vista-meta"[^>]*>\s*<span[^>]*id="vista-canal"', html)
+    assert 'id="vista-datos"' in html
+    assert "flex-shrink: 0" in _bloque(css, ".vista-datos")
+    assert "text-overflow: ellipsis" in _bloque(css, ".vista-canal")
+
+
+def test_campo_de_enlace_con_anillo_de_foco():
+    assert "outline: 2px solid var(--acento)" in _bloque(leer_ui("estilos.css"), "input[type=url]:focus-visible")
+
+
+def test_nombre_de_archivo_recortado_se_puede_leer_completo():
+    assert '$("listo-archivo").title' in leer_ui("app.js")

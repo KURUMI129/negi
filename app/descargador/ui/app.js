@@ -37,6 +37,10 @@ const textoCalidadElegida =(m, c) => (c ? (m === "mp3" ? `${c} kbps` : `${c}p`) 
 const pareceEnlace =(t) => /^(https?:\/\/)?([\w-]+\.)+[a-z]{2,}\/\S+/i.test((t || "").trim());
 const nombreArchivo = (ruta) => ruta.split(/[\\/]/).pop();
 const limpio = (t) => (t && !/unknown|n\/a/i.test(t) ? t : "");
+function contarVideos(n) {
+  n = Number(n) || 0; // si al backend le falta el dato, "0 videos" y no "NaN videos"
+  return `${new Intl.NumberFormat("es-MX").format(n)} ${n === 1 ? "video" : "videos"}`;
+}
 
 function miniatura(caja, url) {
   caja.replaceChildren();
@@ -122,7 +126,7 @@ async function pedirVista(url) {
   const vista = $("vista");
   vista.hidden = false; vista.classList.add("cargando");
   $("vista-titulo").textContent = "Buscando el video…";
-  $("vista-meta").textContent = "…";
+  $("vista-canal").textContent = "…"; $("vista-canal").title = ""; $("vista-datos").textContent = "";
   $("miniatura").replaceChildren();
   let r;
   try { r = await api().vista_previa(url); } catch { r = { ok: false, error: "No se pudo revisar el enlace. Inténtalo de nuevo." }; }
@@ -138,7 +142,10 @@ async function pedirVista(url) {
   estado.vista = r;
   $("vista-titulo").textContent = r.titulo;
   $("vista-titulo").title = r.titulo;
-  $("vista-meta").textContent = [r.canal, r.es_lista ? `${r.cantidad} videos` : duracion(r.duracion),
+  // El canal se recorta con "…"; la duración y el tamaño nunca (break-ui: un canal largo los escondía).
+  $("vista-canal").textContent = r.canal || "";
+  $("vista-canal").title = r.canal || "";
+  $("vista-datos").textContent = [r.es_lista ? contarVideos(r.cantidad) : duracion(r.duracion),
     r.tamano ? `≈ ${tamanoBonito(r.tamano)}` : ""].filter(Boolean).join(" · ");
   $("vista-insignia").textContent = r.es_lista ? "Lista de reproducción" : textoCalidad(r.alto_max);
   $("vista-insignia").hidden = !$("vista-insignia").textContent;
@@ -153,7 +160,7 @@ async function encolar(ahora) {
   pedirPermisoNotificaciones();
   let lista = false;
   if (estado.vista.es_lista) {
-    lista = confirm(`Es una lista de reproducción con ${estado.vista.cantidad} videos.\n¿Descargarlos todos?`);
+    lista = confirm(`Es una lista de reproducción con ${contarVideos(estado.vista.cantidad)}.\n¿Descargarlos todos?`);
     if (!lista) return;
   }
   mostrarError("");
@@ -196,6 +203,7 @@ function crearElemento(e) {
   titulo.className = "elemento-titulo";
   titulo.textContent = e.titulo;
   titulo.title = e.titulo;
+  titulo.dir = "auto";
   const est = document.createElement("p");
   est.className = "elemento-estado num";
   const barra = document.createElement("div");
@@ -203,6 +211,7 @@ function crearElemento(e) {
   barra.setAttribute("role", "progressbar");
   barra.setAttribute("aria-valuemin", "0");
   barra.setAttribute("aria-valuemax", "100");
+  barra.setAttribute("aria-label", `Progreso: ${e.titulo}`);
   barra.innerHTML = '<div class="barra-relleno"></div>';
   texto.append(titulo, est, barra);
   const boton = document.createElement("button");
@@ -277,11 +286,12 @@ function ponerProgreso(e) {
   const est = li.querySelector(".elemento-estado");
   if (e.tipo === "procesando") {
     barra.classList.add("indeterminada");
+    barra.removeAttribute("aria-valuenow");
     est.textContent = PASOS[e.paso] || "Procesando…";
     return;
   }
   const partes = [`${PARTES[e.parte] || "Descargando"}…`];
-  if (e.pct == null) barra.classList.add("indeterminada");
+  if (e.pct == null) { barra.classList.add("indeterminada"); barra.removeAttribute("aria-valuenow"); }
   else {
     barra.classList.remove("indeterminada");
     barra.firstChild.style.width = `${Math.min(e.pct, 100)}%`;
@@ -325,8 +335,9 @@ window.alEvento = (e) => {
       notificar("✓ Descarga lista", e.titulo);
       if (!e.quedan) {
         $("listo-archivo").textContent = e.cantidad > 1
-          ? `${e.cantidad} videos guardados` + (e.incompleta ? " (algunos no se pudieron descargar)" : "")
+          ? `${contarVideos(e.cantidad)} guardados` + (e.incompleta ? " (algunos no se pudieron descargar)" : "")
           : nombreArchivo(e.archivo);
+        $("listo-archivo").title = $("listo-archivo").textContent;
         $("panel-listo").hidden = false;
         celebrar();
       } else {
@@ -389,6 +400,7 @@ async function cargarHistorial() {
     titulo.className = "elemento-titulo";
     titulo.textContent = h.titulo;
     titulo.title = h.titulo;
+    titulo.dir = "auto";
     const meta = document.createElement("p");
     meta.className = "elemento-estado";
     meta.textContent = h.existe
