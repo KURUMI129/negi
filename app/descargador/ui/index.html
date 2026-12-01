@@ -367,11 +367,10 @@
     <p class="legal">Descarga solo contenido que tengas derecho a guardar.</p>
   </main>
 
-  <div class="velo" id="velo" hidden></div>
-  <aside class="hoja" id="hoja" role="dialog" aria-modal="true" aria-labelledby="hoja-titulo" hidden>
+  <dialog class="hoja" id="hoja" closedby="any" aria-labelledby="hoja-titulo">
     <header class="hoja-cabecera">
       <h2 id="hoja-titulo">Ajustes</h2>
-      <button class="btn-icono" id="btn-cerrar-ajustes" aria-label="Cerrar ajustes">
+      <button class="btn-icono" id="btn-cerrar-ajustes" aria-label="Cerrar ajustes" autofocus>
         <svg><use href="#i-cerrar"/></svg>
       </button>
     </header>
@@ -410,9 +409,9 @@
       © Crypton Future Media, Inc. 2007, con licencia CC BY-NC 3.0. App gratuita y sin fines comerciales.</p>
     <p class="ayuda credito">Kasane Teto © Sen / TWINDRILL, usada según sus reglas para obras sin fines de lucro.
       Las figuras chibi de Miku y Teto son dibujos hechos para Negi.</p>
-  </aside>
+  </dialog>
 
-  <div class="aviso" id="aviso" role="status" hidden></div>
+  <div class="aviso" id="aviso" role="status" popover="manual"></div>
 
   <script src="app.js"></script>
 </body>

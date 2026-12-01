@@ -51,9 +51,12 @@ function miniatura(caja, url) {
 let temporizadorAviso;
 function aviso(texto) {
   const el = $("aviso");
-  el.textContent = texto; el.hidden = false;
+  el.textContent = texto;
+  // Es un popover de la capa superior: reabrirlo lo deja encima de todo, también de la hoja de Ajustes.
+  if (el.matches(":popover-open")) el.hidePopover();
+  el.showPopover();
   clearTimeout(temporizadorAviso);
-  temporizadorAviso = setTimeout(() => { el.hidden = true; }, 4500);
+  temporizadorAviso = setTimeout(() => { if (el.matches(":popover-open")) el.hidePopover(); }, 4500);
 }
 function mostrarError(texto) {
   $("mensaje-texto").textContent = texto;
@@ -437,14 +440,14 @@ async function revisarPortapapeles() {
 }
 
 // ---------- ajustes ----------
+// <dialog> modal: el navegador atrapa el foco, cierra con Esc o al tocar fuera (closedby="any")
+// y devuelve el foco al engrane al cerrar.
 function abrirAjustes(abrir) {
-  $("hoja").hidden = $("velo").hidden = !abrir;
-  if (abrir) {
-    $("btn-cerrar-ajustes").focus();
-    api().version_motor().then((v) => { $("v-motor").textContent = v; });
-  } else {
-    $("btn-ajustes").focus();
-  }
+  const hoja = $("hoja");
+  if (!abrir) { hoja.close(); return; }
+  if (hoja.open) return;
+  hoja.showModal();
+  api().version_motor().then((v) => { $("v-motor").textContent = v; });
 }
 
 // ---------- arranque ----------
@@ -533,8 +536,6 @@ document.querySelector(".pestanas").addEventListener("keydown", (ev) => {
 });
 $("btn-ajustes").addEventListener("click", () => abrirAjustes(true));
 $("btn-cerrar-ajustes").addEventListener("click", () => abrirAjustes(false));
-$("velo").addEventListener("click", () => abrirAjustes(false));
-document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !$("hoja").hidden) abrirAjustes(false); });
 $("btn-licencias").addEventListener("click", () => api().abrir_licencias());
 $("btn-actualizar").addEventListener("click", async () => {
   const b = $("btn-actualizar");

@@ -207,8 +207,8 @@ input[type=url][aria-invalid=true] { border-bottom-color: var(--peligro); }
 .barra-progreso { position: relative; height: 8px; border-radius: 99px; background: var(--fondo-2); overflow: hidden; }
 .barra-progreso.indeterminada .barra-relleno { visibility: hidden; }
 .barra-progreso.indeterminada::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 35%; border-radius: inherit;
-  background: linear-gradient(90deg, #14b8a6, #ec4899); animation: vaiven 1.3s var(--curva) infinite; }
-.barra-relleno { height: 100%; width: 100%; border-radius: inherit; background: linear-gradient(90deg, #14b8a6, #ec4899);
+  background: linear-gradient(90deg, var(--acento), var(--rosa)); animation: vaiven 1.3s var(--curva) infinite; }
+.barra-relleno { height: 100%; width: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--acento), var(--rosa));
   transform-origin: left; transform: scaleX(0); transition: transform 120ms linear; }
 
 .panel-listo { border-color: color-mix(in srgb, var(--exito) 40%, var(--borde)); }
@@ -322,10 +322,20 @@ input[type=url][aria-invalid=true] { border-bottom-color: var(--peligro); }
 .legal { margin: auto 0 0; text-align: center; font-size: 12px; color: var(--texto-2); }
 
 /* Hoja de ajustes */
-.velo { position: fixed; inset: 0; background: rgb(0 0 0 / .32); animation: fundido var(--medio) ease; }
-.hoja { position: fixed; top: 0; right: 0; bottom: 0; width: min(360px, 92vw); overflow-y: auto; padding: 18px 20px; background: var(--superficie);
-  border-left: 1px solid var(--borde); box-shadow: -8px 0 32px rgb(0 0 0 / .18); animation: deslizar var(--medio) var(--curva);
-  display: flex; flex-direction: column; gap: 18px; }
+/* <dialog> modal: vive en la capa superior (top layer), así que no necesita z-index. */
+.hoja { inset: 0 0 0 auto; margin: 0; width: min(360px, 92vw); height: 100dvh; max-width: none; max-height: none;
+  overflow-y: auto; overscroll-behavior: contain; padding: 18px 20px; border: 0; border-left: 1px solid var(--borde);
+  background: var(--superficie); color: var(--texto); box-shadow: -8px 0 32px rgb(0 0 0 / .18);
+  transform: translateX(100%);
+  transition-property: transform, display, overlay; transition-duration: var(--medio); transition-timing-function: var(--curva);
+  transition-behavior: allow-discrete; }
+.hoja[open] { display: flex; flex-direction: column; gap: 18px; transform: translateX(0);
+  @starting-style { transform: translateX(100%); } }
+.hoja::backdrop { background-color: rgb(0 0 0 / 0); overflow: hidden; overscroll-behavior: contain;
+  transition-property: background-color, display, overlay; transition-duration: var(--medio); transition-timing-function: ease;
+  transition-behavior: allow-discrete; }
+.hoja[open]::backdrop { background-color: rgb(0 0 0 / .32);
+  @starting-style { background-color: rgb(0 0 0 / 0); } }
 .hoja-cabecera { display: flex; align-items: center; justify-content: space-between; }
 .hoja-cabecera h2 { margin: 0; font-size: 18px; font-weight: 600; }
 .grupo { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding-bottom: 16px; border-bottom: 1px solid var(--borde); }
@@ -336,12 +346,13 @@ input[type=url][aria-invalid=true] { border-bottom-color: var(--peligro); }
 .datos dd { margin: 0; }
 
 /* Aviso flotante */
-.aviso { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); max-width: calc(100% - 40px); padding: 10px 16px;
+/* popover="manual": vive en la capa superior, así se ve también sobre la hoja de Ajustes. inset/margin/border
+   anulan los estilos de fábrica de [popover] (centrado y con borde). */
+.aviso { position: fixed; inset: auto auto 18px 50%; margin: 0; border: 0; transform: translateX(-50%); max-width: calc(100% - 40px); padding: 10px 16px;
   border-radius: var(--radio-sm); background: var(--texto); color: var(--fondo); box-shadow: var(--sombra); animation: subir var(--medio) var(--curva); }
 
 @keyframes aparecer { from { opacity: 0; transform: translateY(6px); } }
 @keyframes fundido { from { opacity: 0; } }
-@keyframes deslizar { from { transform: translateX(100%); } }
 @keyframes subir { from { opacity: 0; transform: translate(-50%, 10px); } }
 @keyframes pop { from { transform: scale(.4); opacity: 0; } }
 @keyframes brillo { to { background-position: -200% 0; } }
@@ -406,7 +417,7 @@ input[type=url][aria-invalid=true] { border-bottom-color: var(--peligro); }
 .fiesta-activa .chibi-teto { animation: entra-teto 520ms var(--curva) 60ms both; }
 .fiesta-activa .chibi-miku .brazo-alto { animation: choque-miku 760ms var(--curva) 420ms both; }
 .fiesta-activa .chibi-teto .brazo-alto { animation: choque-teto 760ms var(--curva) 420ms both; }
-.fiesta-activa .destello { animation: brillo 320ms ease-out 600ms both; }
+.fiesta-activa .destello { animation: destella 320ms ease-out 600ms both; }
 .fiesta-activa .destello.d2 { animation-delay: 630ms; }
 .fiesta-activa .destello.d3 { animation-delay: 650ms; }
 .fiesta-activa .nota.n1 { --dx: -26px; --dy: -34px; --giro: -20deg; animation: vuela 700ms ease-out 640ms both; }
@@ -427,7 +438,7 @@ input[type=url][aria-invalid=true] { border-bottom-color: var(--peligro); }
 }
 @keyframes choque-miku { 0% { transform: rotate(0); } 32%, 58% { transform: rotate(-118deg); } 100% { transform: rotate(0); } }
 @keyframes choque-teto { 0% { transform: rotate(0); } 32%, 58% { transform: rotate(118deg); } 100% { transform: rotate(0); } }
-@keyframes brillo {
+@keyframes destella {
   0% { transform: scale(0) rotate(0); opacity: 0; }
   45% { transform: scale(1.25) rotate(30deg); opacity: 1; }
   100% { transform: scale(.6) rotate(60deg); opacity: 0; }
@@ -441,7 +452,5 @@ input[type=url][aria-invalid=true] { border-bottom-color: var(--peligro); }
   .fiesta-activa .chibi, .fiesta-activa .brazo-alto, .fiesta-activa .adorno { animation: none !important; }
 }
 
-/* Capas: la hoja de Ajustes y los avisos van por encima de la barra fija de Descargar (z-index 2) */
-.velo { z-index: 10; }
-.hoja { z-index: 11; }
-.aviso { z-index: 12; }
+/* Capas: la hoja de Ajustes (<dialog>) y el aviso (popover) viven en la capa superior del navegador, por encima de
+   la barra fija de Descargar (z-index 2), así que no necesitan z-index. */
