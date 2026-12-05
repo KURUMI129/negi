@@ -37,7 +37,8 @@ def cargar() -> list[dict]:
     with _candado:
         lista = _leer()
     for e in lista:
-        e["existe"] = bool(e.get("archivo")) and Path(e["archivo"]).exists()
+        # Nunca se sondea una ruta de red: exists() sobre \\servidor\... conecta con ese servidor.
+        e["existe"] = rutas.es_ruta_local(e.get("archivo")) and Path(e["archivo"]).exists()
     return lista
 
 

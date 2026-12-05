@@ -161,7 +161,7 @@ class Api:
 
     def _ruta_permitida(self, ruta: str) -> bool:
         """La interfaz solo puede abrir archivos que esta app descargó (no cualquier ruta)."""
-        return bool(ruta) and (ruta in self._recientes or historial.contiene(ruta))
+        return rutas.es_ruta_local(ruta) and (ruta in self._recientes or historial.contiene(ruta))
 
     # --- llamadas desde la interfaz -------------------------------------
     def info(self) -> dict:

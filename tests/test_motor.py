@@ -85,7 +85,7 @@ def test_si_fallan_los_subtitulos_descarga_igual_y_avisa(monkeypatch, tmp_path):
     import sys
     falso = ("import sys\n"
              "if '--write-subs' in sys.argv: print('ERROR: Unable to download video subtitles for es: HTTP Error 429'); sys.exit(1)\n"
-             "print('FIN C:/v/x.mp4')\n")
+             "print('FIN ' + sys.argv[sys.argv.index('-P') + 1] + '/x.mp4')\n")  # dentro de la carpeta
     monkeypatch.setattr(motor, "_comando", lambda args: [sys.executable, "-c", falso, *args])
     eventos, fin = [], threading.Event()
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import ctypes
 import webbrowser
 
-from . import NOMBRE, rutas
+from . import NOMBRE, puente, rutas
 from .api import Api
 
 ENLACE_WEBVIEW2 = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
@@ -44,9 +44,10 @@ def main() -> None:
     from . import ventana as ventana_cfg
     ancho, alto = ventana_cfg.tamano_ventana(*ventana_cfg.area_de_trabajo())  # siempre cabe en la pantalla
     ventana = webview.create_window(
-        NOMBRE, url=str(rutas.dir_ui() / "index.html"), js_api=api,
+        NOMBRE, url=str(rutas.dir_ui() / "index.html"), js_api=puente.SinAtributos(),
         width=ancho, height=alto, min_size=(ventana_cfg.ANCHO_MIN, ventana_cfg.ALTO_MIN),
         background_color="#F3F5F6", text_select=False)
+    puente.exponer(ventana, api)  # la página solo ve funciones públicas, y solo si es la interfaz
     api._conectar(ventana)
 
     def al_cerrar():

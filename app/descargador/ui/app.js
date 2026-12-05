@@ -515,6 +515,16 @@ $("btn-usar-copiado").addEventListener("click", () => {
 $("btn-ignorar-copiado").addEventListener("click", () => { $("tira-copiado").hidden = true; });
 window.addEventListener("focus", () => { if (window.pywebview) revisarPortapapeles(); });
 $("enlace").addEventListener("paste", () => setTimeout(() => pedirVista($("enlace").value), 0));
+// Soltar un enlace sobre la ventana no la hace navegar (una página ajena recibiría el puente): el enlace va al cuadro.
+document.addEventListener("dragover", (ev) => ev.preventDefault());
+document.addEventListener("drop", (ev) => { ev.preventDefault(); soltarEnlace(ev.dataTransfer); });
+function soltarEnlace(datos) {
+  const crudo = (datos && (datos.getData("text/uri-list") || datos.getData("text/plain"))) || "";
+  const texto = crudo.trim().split("\n")[0].trim();  // si sueltan varios enlaces, solo el primero
+  if (!pareceEnlace(texto)) return;
+  $("enlace").value = texto;
+  pedirVista(texto);
+}
 $("enlace").addEventListener("keydown", (ev) => {
   if (ev.key === "Enter") { ev.preventDefault(); if (estado.vista) encolar(true); else pedirVista($("enlace").value); }
 });

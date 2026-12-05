@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 import threading
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 CARPETA_DATOS = "DescargadorDeVideos"
 CARPETA_BUILD = "DescargadorDeVideos-build"
@@ -14,6 +15,15 @@ CARPETA_BUILD = "DescargadorDeVideos-build"
 
 def _localappdata() -> Path:
     return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+
+
+def es_ruta_local(ruta: object) -> bool:
+    r"""Ruta absoluta en una unidad del equipo (C:\...). Rechaza rutas de red (\\servidor, //servidor,
+    \\?\UNC) y relativas: abrirlas o solo comprobar si existen puede conectar con un servidor ajeno."""
+    if not isinstance(ruta, str) or not ruta:
+        return False
+    p = PureWindowsPath(ruta)
+    return bool(re.fullmatch(r"[A-Za-z]:", p.drive)) and p.is_absolute()
 
 
 def es_instalada() -> bool:

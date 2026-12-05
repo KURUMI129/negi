@@ -244,3 +244,211 @@ def test_ataque_textos_libres_enormes_no_llegan_a_la_ventana(datos):
                                         encoding="utf-8")
     info = Api().info()
     assert info["ultima_revision"] == "" and info["ultima_avisada"] == "" and len(json.dumps(info)) < 5_000
+
+
+# ---- Tanda 2.3 (auditoría de seguridad del 2026-12-04): ataques confirmados en local ----
+
+RED_UNC = "\\\\127.0.0.1\\negiprueba\\x.mp4"  # ruta de red de prueba (loopback)
+
+
+def _final_de(descarga_args, monkeypatch, falso, carpeta, lista=False):
+    """Corre motor.Descarga con un yt-dlp falso (script de Python) y devuelve el evento final."""
+    monkeypatch.setattr(motor, "_comando", lambda args: [sys.executable, "-c", falso, *args])
+    eventos, fin = [], threading.Event()
+
+    def al(e):
+        eventos.append(e)
+        if e["tipo"] in ("listo", "error", "cancelado"):
+            fin.set()
+
+    motor.Descarga(*descarga_args, str(carpeta), al, lista=lista).iniciar()
+    assert fin.wait(20), "la descarga no terminó"
+    return eventos[-1]
+
+
+def test_todo_comando_de_ytdlp_ignora_conf_y_plugins(monkeypatch):
+    # También -U y --version: un yt-dlp.conf o un plugin no deben colarse por la vía de actualizar.
+    from pathlib import Path
+    vistos = []
+
+    class Proceso:
+        returncode = 0
+
+        def __init__(self, cmd, **_):
+            self.args = cmd
+            vistos.append(cmd)
+
+        def communicate(self, timeout=None):
+            return b"Latest version: x\nyt-dlp is up to date", b""
+
+    monkeypatch.setattr(motor.rutas, "ytdlp_activo", lambda: Path("C:/no/existe/yt-dlp.exe"))
+    monkeypatch.setattr(motor.subprocess, "Popen", Proceso)
+    monkeypatch.setattr(motor.shutil, "copy2", lambda *a, **k: None)
+    motor.version_ytdlp()
+    motor._ejecutar(["-U"], timeout=5)
+    assert vistos and all(c[1:3] == ["--ignore-config", "--no-plugin-dirs"] for c in vistos)
+
+
+def test_negi_no_pide_componentes_remotos_para_el_js_del_sitio():
+    # deno corre el JS del sitio sin permisos; los componentes EJS remotos cambiarían qué código corre ahí.
+    args = motor.argumentos("max", "C:/x", "https://example.com/v")
+    assert "--remote-components" not in args and "--enable-file-urls" not in args
+
+
+def test_ataque_ytdlp_conf_en_descargas_no_se_carga(monkeypatch):
+    # Un yt-dlp.conf con --exec dejado en Descargas (o en el directorio actual) ejecutaba comandos.
+    from pathlib import Path
+
+    from descargador import rutas
+    monkeypatch.setattr(rutas, "ytdlp_activo", lambda: Path("C:/negi/yt-dlp.exe"))
+    for args in (["--version"], ["-U"], motor.argumentos("max", "C:/x", "https://x.com/v")):
+        comando = motor._comando(args)
+        assert "--ignore-config" in comando and "--no-plugin-dirs" in comando
+
+
+def test_ataque_id_con_saltos_no_fabrica_un_archivo_terminado(monkeypatch, tmp_path):
+    # El id del video (dato del sitio) con saltos de línea fabricaba líneas "FIN <ruta>" que Negi aceptaba.
+    falso = ("print('PROG  50.0%|1MiB/s|00:01|avc1|p')\n"
+             f"print({'FIN ' + RED_UNC!r})\n"
+             f"print({r'FIN C:\Windows\win.ini'!r})\n"
+             "raise SystemExit(1)\n")
+    final = _final_de(("https://x.com/lista", "max"), monkeypatch, falso, tmp_path, lista=True)
+    assert final["tipo"] == "error", final
+
+
+def test_lista_con_un_archivo_real_dentro_de_la_carpeta_sigue_avisando(monkeypatch, tmp_path):
+    falso = ("import sys, pathlib\n"
+             "c = pathlib.Path(sys.argv[sys.argv.index('-P') + 1])\n"
+             "(c / 'v [a].mp4').write_bytes(b'x')\n"
+             "print('FIN ' + str(c / 'v [a].mp4'))\n"
+             "raise SystemExit(1)\n")
+    final = _final_de(("https://x.com/lista", "max"), monkeypatch, falso, tmp_path, lista=True)
+    assert final["tipo"] == "listo" and final["archivo"] == str(tmp_path / "v [a].mp4")
+
+
+@pytest.mark.parametrize("ruta", [RED_UNC, "//127.0.0.1/negiprueba/x.mp4",
+                                  "\\\\?\\UNC\\127.0.0.1\\negiprueba\\x.mp4", "relativo.mp4"])
+def test_ataque_no_se_abren_rutas_de_red_ni_relativas(api, ruta):
+    api._recientes.add(ruta)  # aunque una descarga la hubiera dado por buena
+    assert api._ruta_permitida(ruta) is False
+
+
+def test_ataque_historial_no_sondea_rutas_de_red(datos, monkeypatch):
+    from pathlib import Path
+
+    from descargador import historial
+    historial.agregar({"titulo": "t", "archivo": RED_UNC})
+    sondeos, original = [], Path.exists
+    monkeypatch.setattr(Path, "exists", lambda self, *a, **k: sondeos.append(str(self)) or original(self, *a, **k))
+    entradas = historial.cargar()
+    assert entradas[0]["existe"] is False and sondeos == []
+
+
+def _llamar_por_el_puente(funciones, js_api, nombre, *params):
+    """Usa el despachador real de pywebview (js_bridge_call) como lo haría una página en la ventana."""
+    from types import SimpleNamespace
+
+    from webview import util
+    respuestas, hecho = [], threading.Event()
+    ventana = SimpleNamespace(_functions={f.__name__: f for f in funciones}, _js_api=js_api,
+                              evaluate_js=lambda js: (respuestas.append(js), hecho.set()))
+    util.js_bridge_call(ventana, nombre, list(params), "x")
+    hecho.wait(3)
+    return respuestas
+
+
+@pytest.mark.parametrize("nombre", ["_recientes.add", "_ventana.gui.os.system", "_cola.agregar",
+                                    "reproducir.__self__._recientes.add", "reproducir.__globals__.clear",
+                                    "__class__.__init__", "info.__func__.__globals__.clear"])
+def test_ataque_el_puente_no_alcanza_nada_privado(api, nombre):
+    from descargador import puente
+    antes = set(api._recientes)
+    respuestas = _llamar_por_el_puente(puente.funciones(api, lambda: True), puente.SinAtributos(), nombre, "C:/x")
+    assert respuestas == [] and api._recientes == antes
+
+
+def test_el_puente_expone_solo_las_funciones_publicas(api):
+    from descargador import puente
+    nombres = {f.__name__ for f in puente.funciones(api, lambda: True)}
+    assert nombres == {n for n in dir(Api) if not n.startswith("_") and callable(getattr(Api, n))}
+    assert dir(puente.SinAtributos()) == []
+    respuestas = _llamar_por_el_puente(puente.funciones(api, lambda: True), puente.SinAtributos(), "info")
+    assert respuestas and "isError" not in respuestas[0]
+
+
+def test_ataque_pagina_ajena_no_puede_usar_el_puente(api, monkeypatch):
+    from descargador import api as api_mod
+    from descargador import puente
+    leidos = []
+    monkeypatch.setattr(api_mod, "leer_portapapeles", lambda: leidos.append(1) or "secreto")
+    respuestas = _llamar_por_el_puente(puente.funciones(api, lambda: False), puente.SinAtributos(), "portapapeles")
+    assert leidos == [] and respuestas and "isError" in respuestas[0]
+
+
+class _VentanaFalsa:
+    """Lo mínimo de webview.Window que usa puente.exponer."""
+
+    def __init__(self, real_url, actual):
+        self.real_url, self.actual, self.funciones = real_url, actual, {}
+
+    def get_current_url(self):
+        return self.actual
+
+    def expose(self, *funciones):
+        self.funciones.update({f.__name__: f for f in funciones})
+
+
+def test_el_puente_no_queda_bloqueado_si_la_primera_llamada_llega_sin_url(api):
+    from descargador import puente
+    ventana = _VentanaFalsa(None, None)
+    puente.exponer(ventana, api)
+    with pytest.raises(PermissionError):
+        ventana.funciones["info"]()
+    ventana.real_url = ventana.actual = "http://127.0.0.1:5000/index.html"
+    assert ventana.funciones["info"]() == api.info()
+
+
+def test_el_puente_no_cambia_de_pagina_de_confianza(api):
+    from descargador import puente
+    ventana = _VentanaFalsa("http://127.0.0.1:5000/index.html", "http://127.0.0.1:5000/index.html")
+    puente.exponer(ventana, api)
+    ventana.funciones["info"]()
+    ventana.real_url = ventana.actual = "http://127.0.0.1:6000/ajena.html"  # p. ej. tras un load_url
+    with pytest.raises(PermissionError):
+        ventana.funciones["info"]()
+
+
+def test_el_puente_expone_solo_metodos_no_otros_invocables(api):
+    from descargador import puente
+
+    class ConExtra(type(api)):
+        Clase = dict  # invocable de clase que no es un método
+    extra = ConExtra.__new__(ConExtra)
+    assert "Clase" not in {f.__name__ for f in puente.funciones(extra, lambda: True)}
+
+
+def test_la_ventana_usa_el_puente_seguro():
+    from pathlib import Path
+    fuente = (Path(motor.__file__).parent / "__main__.py").read_text(encoding="utf-8")
+    assert "js_api=api" not in fuente and "puente.SinAtributos()" in fuente and "puente.exponer(" in fuente
+
+
+def test_los_scripts_de_la_interfaz_compilan():
+    # Un error de sintaxis deja la interfaz muerta aunque las búsquedas de texto de estas pruebas pasen.
+    import shutil
+    import subprocess
+    from pathlib import Path
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node no está instalado")
+    for js in sorted((Path(motor.__file__).parent / "ui").glob("*.js")):
+        r = subprocess.run([node, "--check", str(js)], capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, f"{js.name}: {r.stderr}"
+
+
+def test_ataque_soltar_un_enlace_no_navega_la_ventana():
+    import re
+    from pathlib import Path
+    js = (Path(motor.__file__).parent / "ui" / "app.js").read_text(encoding="utf-8")
+    for evento in ("dragover", "drop"):
+        assert re.search(rf'document\.addEventListener\("{evento}",[^\n]*preventDefault', js), evento

@@ -57,7 +57,9 @@ def _comunes() -> list[str]:
 
 
 def _comando(args: list[str]) -> list[str]:
-    return [str(rutas.ytdlp_activo()), *args]
+    # Sin --ignore-config, un yt-dlp.conf dejado en Descargas (o en el directorio actual) agregaba opciones
+    # como --exec; los plugins se cargarían de carpetas similares.
+    return [str(rutas.ytdlp_activo()), "--ignore-config", "--no-plugin-dirs", *args]
 
 
 def _matar_arbol(pid: int) -> None:
@@ -260,6 +262,16 @@ class Descarga:
             else:
                 return
 
+    def _es_de_esta_carpeta(self, ruta: str) -> bool:
+        """Una línea FIN puede venir fabricada desde el id del video (dato del sitio con saltos de línea):
+        solo cuenta si apunta a un archivo local dentro de la carpeta de esta descarga."""
+        if not rutas.es_ruta_local(ruta):
+            return False
+        try:
+            return Path(ruta).resolve().is_relative_to(Path(self.carpeta).resolve())
+        except (OSError, ValueError):
+            return False
+
     def _trabajar(self) -> None:
         archivos, ultimo_error, codigo = self._intento()
         sin_subtitulos = False
@@ -290,7 +302,8 @@ class Descarga:
                 if evento is None:
                     continue
                 if evento["tipo"] == "fin":
-                    archivos.append(evento["archivo"])
+                    if self._es_de_esta_carpeta(evento["archivo"]):
+                        archivos.append(evento["archivo"])
                 elif evento["tipo"] == "error":
                     ultimo_error = evento["texto"]
                 else:
