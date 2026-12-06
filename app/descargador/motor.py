@@ -85,8 +85,10 @@ def formato(modo: str, calidad: int | None = None) -> list[str]:
 
 
 # Español → inglés → idioma original (auto "-orig"). Sin "es.*": eso incluye traducciones automáticas
-# (es-en…), que YouTube limita con error 429.
-IDIOMAS_SUBTITULOS = "es,es-419,es-ES,es-MX,es-US,en,en-US,en-GB,.*-orig"
+# (es-en…), que YouTube limita con error 429. "-orig" va acotado a una etiqueta de idioma (sin comas: yt-dlp
+# separa la lista por ellas): la clave la pone el sitio y yt-dlp la pega al nombre del archivo, y con ".*-orig"
+# "exe:x-orig" creaba "T [id].exe" vacío y un flujo NTFS oculto con datos del sitio.
+IDIOMAS_SUBTITULOS = "es,es-419,es-ES,es-MX,es-US,en,en-US,en-GB,[a-z][a-z][a-z]?(?:-[A-Za-z0-9]+)?(?:-[A-Za-z0-9]+)?-orig"
 
 
 _FALLO_SUBTITULOS = re.compile(r"^\s*ERROR:.*unable to download (?:video )?subtitles", re.IGNORECASE)
@@ -118,7 +120,8 @@ def argumentos(modo: str, carpeta: str, url: str, lista: bool = False, calidad: 
         *_comunes(),
         *formato(modo, calidad),
         *_opciones_extra(modo, subtitulos, recorte),
-        "--yes-playlist" if lista else "--no-playlist",
+        # --no-playlist no frena una página con varios videos: sin --playlist-items 1 bajaría todos.
+        *(["--yes-playlist"] if lista else ["--no-playlist", "--playlist-items", "1"]),
         "--windows-filenames",
         "--newline", "--progress",
         "--progress-template", PLANTILLA_PROGRESO,

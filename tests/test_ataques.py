@@ -289,6 +289,15 @@ def test_todo_comando_de_ytdlp_ignora_conf_y_plugins(monkeypatch):
     assert vistos and all(c[1:3] == ["--ignore-config", "--no-plugin-dirs"] for c in vistos)
 
 
+def test_ataque_una_pagina_con_varios_videos_no_baja_todos_si_se_pidio_uno():
+    # --no-playlist no frena una página con varios <video> (lo comprobó la auditoría con yt-dlp real): si la
+    # persona dijo "solo este video", el sitio no puede convertirlo en una lista.
+    args = motor.argumentos("max", "C:/x", "https://example.com/v", lista=False)
+    i = args.index("--playlist-items")
+    assert args[i + 1] == "1"
+    assert "--playlist-items" not in motor.argumentos("max", "C:/x", "https://example.com/v", lista=True)
+
+
 def test_negi_no_pide_componentes_remotos_para_el_js_del_sitio():
     # deno corre el JS del sitio sin permisos; los componentes EJS remotos cambiarían qué código corre ahí.
     args = motor.argumentos("max", "C:/x", "https://example.com/v")
@@ -452,3 +461,45 @@ def test_ataque_soltar_un_enlace_no_navega_la_ventana():
     js = (Path(motor.__file__).parent / "ui" / "app.js").read_text(encoding="utf-8")
     for evento in ("dragover", "drop"):
         assert re.search(rf'document\.addEventListener\("{evento}",[^\n]*preventDefault', js), evento
+
+
+def test_ataque_reproducir_no_abre_un_svg_o_m3u_que_eligio_el_sitio(datos, tmp_path, monkeypatch):
+    # yt-dlp deja pasar .svg y .m3u (los sirve el sitio como "video"); abrirlos con su programa ejecuta lo que el
+    # sitio quiera (scripts en el navegador, rutas en el reproductor). Solo se reproducen extensiones de video/audio.
+    import os
+    import subprocess
+    from descargador import historial
+    abiertos, carpetas = [], []
+    monkeypatch.setattr(os, "startfile", lambda r: abiertos.append(r), raising=False)
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, *a, **k: carpetas.append(cmd))
+    for ext in ("svg", "m3u", "html"):
+        f = tmp_path / f"clip [clip].{ext}"
+        f.write_bytes(b"x")
+        historial.agregar({"titulo": "c", "archivo": str(f), "miniatura": "", "modo": "max", "calidad": None})
+        assert Api().reproducir(str(f)) is True, ext  # no dice "no se encontró": muestra el archivo en su carpeta
+    assert abiertos == []
+    assert len(carpetas) == 3 and all(c[:2] == ["explorer", "/select,"] for c in carpetas)
+
+
+def test_ataque_la_clave_de_idioma_del_sitio_no_mete_dos_puntos_en_el_nombre():
+    # '.*-orig' aceptaba 'exe:x-orig': yt-dlp creaba 'T [id].exe' vacío y un flujo NTFS oculto con datos del sitio.
+    import re
+    patrones = [re.compile(p) for p in motor.IDIOMAS_SUBTITULOS.split(",")]
+    acepta = lambda clave: any(p.fullmatch(clave) for p in patrones)  # noqa: E731  (así compara yt-dlp)
+    for mala in ("exe:x-orig", "../x-orig", "a b-orig", "es\\x-orig", "x" * 80 + "-orig"):
+        assert not acepta(mala), mala
+    for buena in ("es", "en-US", "ja-orig", "en-orig", "zh-Hans-orig", "pt-BR-orig"):
+        assert acepta(buena), buena
+
+
+def test_ataque_explorer_recibe_la_ruta_resuelta_no_la_cruda(api, tmp_path, monkeypatch):
+    # Python colapsa '..' al autorizar; explorer parte por comas la cadena cruda sin comillas. Se le da la resuelta.
+    import subprocess
+    from pathlib import Path
+    llamadas = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, *a, **k: llamadas.append(cmd))
+    (tmp_path / "v.mp4").write_bytes(b"x")
+    cruda = str(tmp_path / "zz,x" / ".." / "v.mp4")
+    api._recientes.add(cruda)
+    api.abrir_carpeta(cruda)
+    assert llamadas == [["explorer", "/select,", str(Path(cruda).resolve())]]

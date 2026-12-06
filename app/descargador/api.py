@@ -18,6 +18,13 @@ from . import NOMBRE, VERSION, actualizador, ajustes, historial, motor, notifica
 from .cola import Cola
 from .errores import mensaje_amigable
 
+# Lo único que "Reproducir" abre con su programa. yt-dlp deja pasar otras extensiones que el sitio elige
+# (.svg, .m3u…) y abrirlas ejecutaría lo que el sitio quiera; esas se muestran en su carpeta.
+EXTENSIONES_REPRODUCIBLES = frozenset({
+    ".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".flv", ".3gp", ".ts", ".mpg", ".mpeg", ".wmv",
+    ".mp3", ".m4a", ".opus", ".ogg", ".oga", ".wav", ".flac", ".aac", ".wma", ".mka",
+})
+
 
 def leer_portapapeles() -> str:
     """Texto del portapapeles de Windows (vacío si no hay texto)."""
@@ -264,7 +271,8 @@ class Api:
     def abrir_carpeta(self, archivo: str = "") -> None:
         try:
             if self._ruta_permitida(archivo) and Path(archivo).exists():
-                subprocess.Popen(["explorer", "/select,", archivo])
+                # La ruta resuelta (la que se autorizó): explorer parte por comas una cadena cruda sin comillas.
+                subprocess.Popen(["explorer", "/select,", str(Path(archivo).resolve())])
             elif Path(self._ajustes["carpeta"]).is_dir():
                 os.startfile(self._ajustes["carpeta"])
             else:
@@ -275,7 +283,10 @@ class Api:
     def reproducir(self, archivo: str) -> bool:
         try:
             if self._ruta_permitida(archivo) and Path(archivo).exists():
-                os.startfile(archivo)
+                if Path(archivo).suffix.lower() not in EXTENSIONES_REPRODUCIBLES:
+                    self.abrir_carpeta(archivo)  # la extensión la eligió el sitio: se muestra, no se abre
+                else:
+                    os.startfile(archivo)
                 return True
         except OSError:
             pass
