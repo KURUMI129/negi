@@ -484,3 +484,101 @@ def test_actualizacion_buena_cuenta_aunque_no_se_pueda_borrar_el_respaldo(monkey
 
     monkeypatch.setattr(Path, "unlink", bloqueado)
     assert motor.actualizar_ytdlp() == motor.AL_DIA
+
+
+# --- Tanda 2.3.4: errores que antes se tragaban, cierre con -U en marcha y un solo candado -------------------------
+def test_carpeta_temporal_que_no_se_puede_borrar_queda_en_el_registro(monkeypatch, tmp_path, caplog):
+    d = motor.Descarga("x", "max", str(tmp_path), lambda e: None)
+    d._temporal.mkdir()
+    monkeypatch.setattr(motor.shutil, "rmtree", lambda *a, **k: None)  # OneDrive o el antivirus la tienen abierta
+    monkeypatch.setattr(motor.time, "sleep", lambda s: None)
+    with caplog.at_level("WARNING", logger="descargador"):
+        d._limpiar()
+    assert any(d._temporal.name in r.getMessage() for r in caplog.records)
+
+
+def test_taskkill_que_falla_queda_en_el_registro(monkeypatch, caplog):
+    def ausente(*a, **k):
+        raise OSError("taskkill no existe")
+
+    monkeypatch.setattr(motor.subprocess, "run", ausente)
+    with caplog.at_level("WARNING", logger="descargador"):
+        motor._matar_arbol(1234)
+    assert any("taskkill" in r.getMessage() for r in caplog.records)
+
+
+def test_reparar_bloqueado_queda_en_el_registro(datos, monkeypatch, caplog):
+    activo, respaldo = _bin_con_respaldo(datos, monkeypatch, activo_arranca=False)
+
+    def bloqueado(*a):
+        raise PermissionError("el antivirus lo tiene abierto")
+
+    monkeypatch.setattr(motor.os, "replace", bloqueado)
+    with caplog.at_level("WARNING", logger="descargador"):
+        motor.reparar_ytdlp()
+    assert caplog.records
+
+
+def test_no_se_actualiza_yt_dlp_mientras_una_descarga_lo_usa(monkeypatch, datos, tmp_path):
+    # Antes: la interfaz revisaba ocupada() y luego corría -U; en medio podía arrancar una descarga.
+    import subprocess
+    import time
+    falso = tmp_path / "yt-dlp.exe"
+    falso.write_bytes(b"x" * 100)
+    monkeypatch.setattr(rutas, "ytdlp_activo", lambda: falso)
+    monkeypatch.setattr(motor, "_comando", lambda args: [sys_exe(), "-c", "import time; time.sleep(3)"])
+    actualizo = []
+    monkeypatch.setattr(motor, "_ejecutar", lambda a, timeout: actualizo.append(a) or subprocess.CompletedProcess(
+        a, 0, b"yt-dlp is up to date", b""))
+    d = motor.Descarga("https://x.com/v", "max", str(tmp_path / "descargas"), lambda e: None)
+    d.iniciar()
+    for _ in range(50):
+        if d.proceso:
+            break
+        time.sleep(0.1)
+    assert motor.actualizar_ytdlp() == motor.OCUPADO_DESCARGANDO and actualizo == []
+    d.cancelar()
+    d.esperar(10)
+    assert motor.actualizar_ytdlp() == motor.AL_DIA  # al terminar la descarga ya se puede
+
+
+def sys_exe():
+    import sys
+    return sys.executable
+
+
+def test_al_cerrar_negi_no_queda_un_yt_dlp_U_vivo(monkeypatch, datos, tmp_path):
+    import time
+    monkeypatch.setattr(motor, "_cerrando", False)  # detener_al_cerrar lo deja activo
+    falso = tmp_path / "yt-dlp.exe"
+    falso.write_bytes(b"x" * 100)
+    monkeypatch.setattr(rutas, "ytdlp_activo", lambda: falso)
+    monkeypatch.setattr(motor, "_comando", _comando_colgado)  # -U sin red que no termina
+    resultado = []
+    hilo = threading.Thread(target=lambda: resultado.append(motor.actualizar_ytdlp()), daemon=True)
+    hilo.start()
+    for _ in range(50):
+        if motor._procesos_vivos():
+            break
+        time.sleep(0.1)
+    vivos = motor._procesos_vivos()
+    assert vivos
+    inicio = time.monotonic()
+    motor.detener_al_cerrar(espera=0.5)
+    hilo.join(20)
+    assert not hilo.is_alive() and time.monotonic() - inicio < 20
+    assert all(p.poll() is not None for p in vivos)
+    assert resultado and resultado[0].startswith("No se pudo")
+
+
+def test_tras_cerrar_negi_no_arranca_otro_yt_dlp_U(monkeypatch, datos, tmp_path):
+    # El hilo de reintentos pasó su revisión de «cerrando» justo antes de que la ventana se cerrara.
+    monkeypatch.setattr(motor, "_cerrando", False)
+    falso = tmp_path / "yt-dlp.exe"
+    falso.write_bytes(b"x" * 100)
+    monkeypatch.setattr(rutas, "ytdlp_activo", lambda: falso)
+    lanzados = []
+    monkeypatch.setattr(motor, "_ejecutar", lambda a, timeout: lanzados.append(a))
+    motor.detener_al_cerrar(espera=0)
+    resultado = motor.actualizar_ytdlp()
+    assert lanzados == [] and not motor.revision_hecha(resultado)

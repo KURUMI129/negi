@@ -661,6 +661,7 @@ def _api_revisando(monkeypatch, resultado="Ya tienes la versión más reciente."
     from descargador import actualizador, api as api_mod, rutas
     llamadas = {"app": 0, "motor": 0}
     monkeypatch.setattr(api_mod.threading, "Thread", _HiloInmediato)
+    monkeypatch.setattr(api_mod, "REINTENTO_REVISION", 0, raising=False)  # en la app real: minutos
     monkeypatch.setattr(rutas, "es_instalada", lambda: False)
     monkeypatch.setattr(actualizador, "buscar", lambda v: llamadas.__setitem__("app", llamadas["app"] + 1))
     monkeypatch.setattr(motor, "actualizar_ytdlp", lambda: llamadas.__setitem__("motor", llamadas["motor"] + 1)
@@ -799,3 +800,103 @@ def test_al_abrir_se_barren_los_instaladores_viejos(datos, monkeypatch):
     monkeypatch.setattr(actualizador, "barrer_instaladores_viejos", lambda: barridos.append(1))
     api._revisar_al_abrir()
     assert barridos == [1]
+
+
+# ---- Tanda 2.3.4: la revisión al abrir se reintenta y los errores tragados quedan en el registro ----
+
+def test_revision_al_abrir_se_reintenta_si_la_cola_estaba_ocupada(datos, monkeypatch):
+    api, llamadas = _api_revisando(monkeypatch)
+    estados = iter([True, False])
+    monkeypatch.setattr(api._cola, "ocupada", lambda: next(estados, False))
+    api._ajustes.pop("ultima_revision", None)
+    api._revisar_al_abrir()
+    assert llamadas["motor"] == 1 and "ultima_revision" in api._ajustes
+
+
+def test_revision_al_abrir_se_reintenta_si_no_habia_red(datos, monkeypatch):
+    api, llamadas = _api_revisando(monkeypatch)
+    respuestas = iter(["No se pudo buscar actualizaciones. Revisa tu conexión.", "Ya tienes la versión más reciente."])
+    monkeypatch.setattr(motor, "actualizar_ytdlp", lambda: next(respuestas))
+    api._ajustes.pop("ultima_revision", None)
+    api._revisar_al_abrir()
+    assert "ultima_revision" in api._ajustes
+
+
+def test_los_reintentos_tienen_limite(datos, monkeypatch):
+    from descargador import api as api_mod
+    api, llamadas = _api_revisando(monkeypatch, "No se pudo buscar actualizaciones. Revisa tu conexión.")
+    api._ajustes.pop("ultima_revision", None)
+    api._revisar_al_abrir()
+    assert llamadas["motor"] == api_mod.REINTENTOS_REVISION + 1
+
+
+def test_al_cerrar_negi_se_dejan_de_reintentar(datos, monkeypatch):
+    api, llamadas = _api_revisando(monkeypatch, "No se pudo buscar actualizaciones. Revisa tu conexión.")
+    monkeypatch.setattr(motor, "detener_al_cerrar", lambda espera: None)
+    api._al_cerrar_app()
+    api._ajustes.pop("ultima_revision", None)
+    api._revisar_al_abrir()
+    assert llamadas["motor"] <= 1
+
+
+def test_al_cerrar_negi_se_detiene_el_yt_dlp_U(datos, monkeypatch):
+    detenidos = []
+    monkeypatch.setattr(motor, "detener_al_cerrar", lambda espera: detenidos.append(espera))
+    Api()._al_cerrar_app()
+    assert detenidos
+
+
+def test_guardar_ajustes_que_falla_queda_en_el_registro(datos, monkeypatch, caplog):
+    from descargador import ajustes
+    api = Api()
+
+    def bloqueado(_a):
+        raise PermissionError("OneDrive tiene el archivo abierto")
+
+    monkeypatch.setattr(ajustes, "guardar", bloqueado)
+    with caplog.at_level("WARNING", logger="descargador"):
+        api._guardar()
+    assert any("OneDrive" in r.getMessage() for r in caplog.records)
+
+
+def test_ajustes_danados_quedan_en_el_registro(datos, caplog):
+    from descargador import ajustes
+    datos.mkdir(parents=True, exist_ok=True)
+    (datos / "ajustes.json").write_text("{roto", encoding="utf-8")
+    with caplog.at_level("WARNING", logger="descargador"):
+        ajustes.cargar()
+    assert caplog.records
+
+
+def test_historial_que_falla_al_terminar_queda_en_el_registro(monkeypatch, caplog):
+    from descargador import cola as cola_mod, historial
+
+    def bloqueado(_e):
+        raise PermissionError("historial bloqueado")
+
+    monkeypatch.setattr(historial, "agregar", bloqueado)
+    c = cola_mod.Cola(lambda e: None)
+    c._actual = {"id": "a", "titulo": "t", "miniatura": "", "modo": "max", "calidad": None}
+    with caplog.at_level("WARNING", logger="descargador"):
+        c._al_evento("a", {"tipo": "listo", "archivo": "C:\v.mkv"})
+    assert any("historial" in r.getMessage() for r in caplog.records)
+
+
+def test_ataque_otra_negi_con_el_registro_abierto_no_hace_perder_entradas(datos, monkeypatch):
+    # Dos ventanas de Negi: la otra tiene negi.log abierto y Windows no deja renombrarlo para rotar.
+    import logging
+    from descargador import registro
+    monkeypatch.setattr(registro, "TAMANO_MAX", 2048)
+    archivo = registro.configurar()
+    archivo.parent.mkdir(parents=True, exist_ok=True)
+    otra = open(archivo, "a", encoding="utf-8")
+    try:
+        for i in range(300):
+            logging.getLogger("descargador").warning("error %d %s", i, "y" * 80)
+        logging.getLogger("descargador").warning("ultima entrada")
+        texto = "".join(p.read_text(encoding="utf-8") for p in archivo.parent.iterdir())
+    finally:
+        otra.close()
+        registro.cerrar()
+    assert "ultima entrada" in texto
+    assert sum(p.stat().st_size for p in archivo.parent.iterdir()) <= (registro.COPIAS + 1) * 2048 * 5

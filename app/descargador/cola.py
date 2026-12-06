@@ -113,8 +113,8 @@ class Cola:
                 evento["historial"] = historial.agregar({
                     "titulo": e["titulo"], "archivo": evento["archivo"], "miniatura": e["miniatura"],
                     "modo": e["modo"], "calidad": e["calidad"], "cantidad": evento.get("cantidad", 1)})
-            except OSError:
-                pass  # el historial es un extra: la descarga sí se completó
+            except OSError as e:  # el historial es un extra: la descarga sí se completó
+                logging.getLogger(__name__).warning("No se pudo anotar la descarga en el historial: %s", e)
         with self._candado:
             self._actual = None
             self._descarga = None

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import shutil
 import subprocess
@@ -99,7 +100,8 @@ def buscar(version_local: str) -> dict | None:
         with _abrir(f"https://api.github.com/repos/{REPO}/releases?per_page=20") as r:
             datos = json.load(r)
         info = elegir_mas_nueva(datos if isinstance(datos, list) else [])
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        logging.getLogger(__name__).info("No se pudo buscar una versión nueva de Negi: %s", e)
         return None
     return info if info and es_mas_nueva(info["version"], version_local) else None
 
@@ -127,8 +129,8 @@ def barrer_instaladores_viejos() -> None:
             if c.is_symlink() or c.is_junction() or not c.is_dir() or c.stat().st_mtime > limite:
                 continue
             shutil.rmtree(c, ignore_errors=True)
-        except OSError:
-            pass
+        except OSError as e:
+            logging.getLogger(__name__).warning("No se pudo revisar el instalador viejo %s: %s", c.name, e)
 
 
 def descargar_e_instalar(info: dict, al_progreso: Callable[[float], None]) -> str | None:
@@ -157,7 +159,8 @@ def descargar_e_instalar(info: dict, al_progreso: Callable[[float], None]) -> st
                 f.write(bloque)
                 if total:
                     al_progreso(hecho * 100 / total)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        logging.getLogger(__name__).warning("Falló la descarga de la actualización de Negi: %s", e)
         shutil.rmtree(carpeta, ignore_errors=True)
         return "No se pudo descargar la actualización. Revisa tu conexión e inténtalo más tarde."
     if not verificar(destino, huella):
@@ -166,7 +169,8 @@ def descargar_e_instalar(info: dict, al_progreso: Callable[[float], None]) -> st
     # El instalador cierra Negi, lo actualiza y lo vuelve a abrir solo.
     try:
         subprocess.Popen([str(destino), "/SILENT", "/CURRENTUSER", "/NORESTART"], close_fds=True)
-    except OSError:
+    except OSError as e:
+        logging.getLogger(__name__).warning("Windows no dejó abrir el instalador: %s", e)
         shutil.rmtree(carpeta, ignore_errors=True)
         return "Windows no dejó abrir el instalador (¿lo bloqueó el antivirus?). Inténtalo más tarde."
     return None

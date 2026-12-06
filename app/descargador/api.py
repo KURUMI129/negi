@@ -19,6 +19,12 @@ from . import NOMBRE, VERSION, actualizador, ajustes, historial, motor, notifica
 from .cola import Cola
 from .errores import mensaje_amigable
 
+log = logging.getLogger(__name__)
+
+# Si al abrir no había red o la cola estaba ocupada, la revisión de yt-dlp se reintenta unas veces.
+REINTENTO_REVISION = 20 * 60  # segundos entre intentos
+REINTENTOS_REVISION = 3
+
 # Lo único que "Reproducir" abre con su programa. yt-dlp deja pasar otras extensiones que el sitio elige
 # (.svg, .m3u…) y abrirlas ejecutaría lo que el sitio quiera; esas se muestran en su carpeta.
 EXTENSIONES_REPRODUCIBLES = frozenset({
@@ -164,6 +170,7 @@ class Api:
         self._version_nueva: dict | None = None
         self._revisado = False  # la revisión al abrir se hace una vez, aunque la página se recargue
         self._candado_revision = threading.Lock()
+        self._cerrando = threading.Event()  # al cerrar Negi: se dejan de reintentar revisiones
 
     # --- uso interno -----------------------------------------------------
     def _conectar(self, ventana) -> None:
@@ -240,7 +247,8 @@ class Api:
         carpeta = self._ajustes["carpeta"] if Path(self._ajustes["carpeta"]).is_dir() else ajustes.carpeta_descargas()
         try:
             libre = shutil.disk_usage(carpeta).free
-        except OSError:
+        except OSError as e:
+            log.warning("No se pudo medir el espacio libre: %s", e)
             return {"suficiente": True, "libre": None, "necesario": None}
         necesario = 2 * int(tamano) if isinstance(tamano, (int, float)) and tamano > 0 else None
         return {"suficiente": necesario is None or libre >= necesario, "libre": libre, "necesario": necesario}
@@ -255,20 +263,25 @@ class Api:
         """Al cerrar la app: vacía la cola y deja que la descarga actual borre sus archivos a medias."""
         self._cola.cancelar_todo_y_esperar(timeout)
 
+    def _al_cerrar_app(self) -> None:
+        """Al cerrar Negi: no se empiezan más revisiones y un yt-dlp -U en marcha se espera o se detiene."""
+        self._cerrando.set()
+        motor.detener_al_cerrar(espera=5)
+
     def historial(self) -> list[dict]:
         return historial.cargar()
 
     def quitar_historial(self, ident: str) -> None:
         try:
             historial.quitar(ident)
-        except OSError:
-            pass  # el historial está bloqueado o dañado: mejor no tocarlo que perderlo
+        except OSError as e:  # el historial está bloqueado o dañado: mejor no tocarlo que perderlo
+            log.warning("No se pudo quitar una entrada del historial: %s", e)
 
     def llamar_atencion(self) -> None:
         try:
             parpadear_ventana()
-        except (OSError, AttributeError):
-            pass
+        except (OSError, AttributeError) as e:
+            log.warning("No se pudo hacer parpadear la ventana: %s", e)
 
     def elegir_carpeta(self) -> str | None:
         import webview
@@ -292,8 +305,8 @@ class Api:
                 os.startfile(self._ajustes["carpeta"])
             else:
                 os.startfile(ajustes.carpeta_descargas())
-        except OSError:
-            pass
+        except OSError as e:
+            log.warning("Windows no abrió la carpeta: %s", e)
 
     def reproducir(self, archivo: str) -> bool:
         try:
@@ -303,14 +316,15 @@ class Api:
                 else:
                     os.startfile(archivo)
                 return True
-        except OSError:
-            pass
+        except OSError as e:
+            log.warning("Windows no abrió el archivo: %s", e)
         return False
 
     def portapapeles(self) -> str:
         try:
             return leer_portapapeles().strip()
-        except OSError:
+        except OSError as e:
+            log.warning("No se pudo leer el portapapeles: %s", e)
             return ""
 
     def version_motor(self) -> str:
@@ -330,8 +344,8 @@ class Api:
         try:
             if carpeta.is_dir():
                 os.startfile(carpeta)
-        except OSError:
-            pass
+        except OSError as e:
+            log.warning("No se abrió la carpeta de licencias: %s", e)
 
     # --- actualizaciones de la app (GitHub Releases) ----------------------
     def actualizar_app(self) -> str | None:
@@ -405,19 +419,27 @@ class Api:
             return
 
         def trabajo() -> None:
-            if self._cola.ocupada():
-                return  # no se cambia yt-dlp con descargas en curso; se intenta al volver a abrir Negi
-            resultado = motor.actualizar_ytdlp()
-            if motor.revision_hecha(resultado):
-                self._ajustes["ultima_revision"] = hoy
-                self._guardar()
-            if resultado.startswith("Actualizado"):
-                self._emitir({"tipo": "aviso", "texto": "Se actualizó el motor de descargas. " + resultado})
+            # Sin red o con descargas en curso (no se cambia yt-dlp mientras se usa) se reintenta más tarde.
+            for intento in range(REINTENTOS_REVISION + 1):
+                if intento and self._cerrando.wait(REINTENTO_REVISION):
+                    return
+                if self._cerrando.is_set():
+                    return
+                if self._cola.ocupada():
+                    continue
+                resultado = motor.actualizar_ytdlp()
+                if resultado.startswith("Actualizado"):
+                    self._emitir({"tipo": "aviso", "texto": "Se actualizó el motor de descargas. " + resultado})
+                if motor.revision_hecha(resultado):
+                    self._ajustes["ultima_revision"] = hoy
+                    self._guardar()
+                    return
+                log.info("La revisión de yt-dlp al abrir no se completó (%s); se reintenta", resultado)
 
         threading.Thread(target=trabajo, daemon=True).start()
 
     def _guardar(self) -> None:
         try:
             ajustes.guardar(self._ajustes)
-        except OSError:
-            pass
+        except OSError as e:
+            log.warning("No se pudieron guardar los ajustes: %s", e)

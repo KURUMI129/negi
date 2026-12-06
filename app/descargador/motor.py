@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -40,7 +41,18 @@ PREFIJO_TEMPORAL = ".negi-temporal-"
 _TEMPORAL_NEGI = re.compile(r"\.negi-temporal-[0-9a-f]{16}")
 VIDA_TEMPORAL = 24 * 3600  # una carpeta temporal más vieja que esto quedó de un cierre inesperado
 
+# Un solo candado para yt-dlp.exe: -U lo toma mientras cambia el programa, y una descarga lo toma un instante para
+# anotarse en _en_uso. Así «¿hay descargas usándolo?» y «empiezo -U» pasan bajo el mismo candado, sin huecos.
 _candado_actualizar = threading.Lock()
+_en_uso = 0  # descargas con yt-dlp.exe abierto; solo se cambia con _candado_actualizar tomado
+
+# yt-dlp cortos (vista previa, versión, -U) que siguen vivos: al cerrar Negi se esperan o se matan.
+_vivos: set[subprocess.Popen] = set()
+_candado_vivos = threading.Lock()
+_cerrando = False  # Negi se está cerrando: no se empieza otro -U (moriría a medias con la app)
+ESPERA_RESTAURAR = 10  # segundos que el cierre espera a que -U, ya detenido, deje yt-dlp.exe sano
+
+log = logging.getLogger(__name__)
 
 
 class ErrorDescarga(Exception):
@@ -74,8 +86,8 @@ def _matar_arbol(pid: int) -> None:
     try:
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=SIN_VENTANA,
                        timeout=LIMITE_SISTEMA)
-    except (subprocess.TimeoutExpired, OSError):
-        pass  # taskkill colgado o ausente: no se bloquea la app por eso
+    except (subprocess.TimeoutExpired, OSError) as e:
+        log.warning("taskkill no pudo cerrar el proceso %s: %s", pid, e)  # la app sigue igual
 
 
 def formato(modo: str, calidad: int | None = None) -> list[str]:
@@ -196,13 +208,15 @@ def barrer_temporales_viejas(carpeta: Path) -> None:
         try:
             if c.is_dir() and not c.is_symlink() and not c.is_junction() and c.stat().st_mtime < limite:
                 shutil.rmtree(c, ignore_errors=True)
-        except OSError:
-            pass
+        except OSError as e:
+            log.warning("No se pudo revisar la carpeta temporal vieja %s: %s", c, e)
 
 
 def _ejecutar(args: list[str], timeout: float) -> subprocess.CompletedProcess:
     p = subprocess.Popen(_comando(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          stdin=subprocess.DEVNULL, creationflags=SIN_VENTANA, env=_entorno())
+    with _candado_vivos:
+        _vivos.add(p)
     try:
         salida, error = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -210,9 +224,34 @@ def _ejecutar(args: list[str], timeout: float) -> subprocess.CompletedProcess:
         try:
             p.communicate(timeout=10)
         except subprocess.TimeoutExpired:
-            pass
+            log.warning("yt-dlp %s no terminó ni después de cerrarlo", args[:1])
         raise
+    finally:
+        with _candado_vivos:
+            _vivos.discard(p)
     return subprocess.CompletedProcess(p.args, p.returncode, salida, error)
+
+
+def _procesos_vivos() -> list[subprocess.Popen]:
+    with _candado_vivos:
+        return [p for p in _vivos if p.poll() is None]
+
+
+def detener_al_cerrar(espera: float = 5) -> None:
+    """Al cerrar Negi: espera un poco a los yt-dlp cortos que sigan (sobre todo -U); si no terminan, mata su árbol.
+    Luego da tiempo a que -U, ya detenido, revise que yt-dlp.exe arranca y lo restaure si quedó roto."""
+    global _cerrando
+    _cerrando = True
+    limite = time.monotonic() + espera
+    for p in _procesos_vivos():
+        try:
+            p.wait(max(0.0, limite - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            _matar_arbol(p.pid)
+    if _candado_actualizar.acquire(timeout=ESPERA_RESTAURAR):
+        _candado_actualizar.release()
+    else:
+        log.warning("Negi se cerró antes de que la actualización de yt-dlp terminara de revisarse")
 
 
 def vista_previa(url: str) -> dict:
@@ -308,6 +347,8 @@ class Descarga:
                 return
             if intento < 3:
                 time.sleep(0.3)  # ffmpeg aún tiene algo abierto: se reintenta
+        log.warning("No se pudo borrar la carpeta temporal %s (¿OneDrive o el antivirus la tienen abierta?); "
+                    "se intentará al empezar otra descarga en esa carpeta cuando tenga más de un día", self._temporal)
 
     def _recoger_subtitulos(self, archivos: list[str]) -> bool:
         """Con subtítulos aparte, lleva junto a cada video terminado sus .srt ("<video>.<idioma>.srt"), sin
@@ -326,8 +367,9 @@ class Descarga:
                     srt.rename(video.parent / srt.name)  # en Windows falla si ya existe: no se pisa nada
                 except FileExistsError:
                     pass  # ya había uno con ese nombre (la misma descarga otra vez): se queda el que estaba
-                except OSError:
+                except OSError as e:
                     todo_bien = False  # sin permiso, USB quitada, OneDrive bloqueado…
+                    log.warning("No se pudo mover el subtítulo %s: %s", srt.name, e)
         return todo_bien
 
     def _es_de_esta_carpeta(self, ruta: str) -> bool:
@@ -384,15 +426,13 @@ class Descarga:
         ultimo_error = ""
         codigo = -1
         parar_vigilante = threading.Event()
+        anotada = False
         try:
             Path(self.carpeta).mkdir(parents=True, exist_ok=True)
             barrer_temporales_viejas(Path(self.carpeta))
-            # Si -U está cambiando yt-dlp.exe se espera a que termine (abrirlo a medias falla), sin dejar de
-            # escuchar a «Cancelar».
-            while not _candado_actualizar.acquire(timeout=0.3):
-                if self.cancelada:
-                    return archivos, ultimo_error, codigo
-            _candado_actualizar.release()
+            anotada = _anotar_uso(lambda: self.cancelada)
+            if not anotada:
+                return archivos, ultimo_error, codigo
             self.proceso = subprocess.Popen(
                 _comando(argumentos(self.modo, self.carpeta, self.url, self.lista, self.calidad,
                                     self.subtitulos, self.recorte, str(self._temporal))),
@@ -420,6 +460,8 @@ class Descarga:
             ultimo_error = str(e)
         finally:
             parar_vigilante.set()
+            if anotada:
+                _soltar_uso()
         return archivos, ultimo_error, codigo
 
     def _final(self, archivos: list[str], ultimo_error: str, codigo: int, sin_subtitulos: bool) -> None:
@@ -452,6 +494,8 @@ def version_ytdlp() -> str:
 
 AL_DIA = "Ya tienes la versión más reciente."
 NO_SE_PUDO_ACTUALIZAR = "No se pudo buscar actualizaciones. Revisa tu conexión e inténtalo más tarde."
+OCUPADO_DESCARGANDO = "Espera a que terminen las descargas para actualizar."
+CERRANDO = "Negi se está cerrando."
 
 
 RESPALDO_RECIENTE = 15 * 60  # un respaldo más nuevo es de otra ventana de Negi que está actualizando ahora
@@ -469,8 +513,8 @@ def reparar_ytdlp() -> None:
             respaldo.unlink()
         else:
             os.replace(respaldo, activo)
-    except OSError:
-        pass  # bloqueado: se intenta en el próximo arranque
+    except OSError as e:
+        log.warning("No se pudo revisar el respaldo de yt-dlp (se intenta en el próximo arranque): %s", e)
 
 
 def revision_hecha(resultado: str) -> bool:
@@ -483,11 +527,37 @@ def actualizar_ytdlp() -> str:
     if not _candado_actualizar.acquire(blocking=False):
         return "Ya se está buscando una actualización."
     try:
+        if _cerrando:
+            return CERRANDO
+        if _en_uso:
+            return OCUPADO_DESCARGANDO  # una descarga lo tiene abierto: cambiarlo ahora la rompería
         return _actualizar()
-    except OSError:
+    except OSError as e:
+        log.warning("Falló la actualización de yt-dlp: %s", e)
         return NO_SE_PUDO_ACTUALIZAR
     finally:
         _candado_actualizar.release()
+
+
+def _anotar_uso(cancelada: Callable[[], bool]) -> bool:
+    """Una descarga se anota antes de abrir yt-dlp.exe. Si -U lo está cambiando, espera (abrirlo a medias falla)
+    sin dejar de escuchar a «Cancelar». Devuelve False si se canceló mientras esperaba."""
+    global _en_uso
+    while not _candado_actualizar.acquire(timeout=0.3):
+        if cancelada():
+            return False
+    try:
+        _en_uso += 1
+    finally:
+        _candado_actualizar.release()
+    return True
+
+
+def _soltar_uso() -> None:
+    # Nunca espera mucho: mientras haya descargas anotadas, -U no toma el candado más que un instante.
+    global _en_uso
+    with _candado_actualizar:
+        _en_uso -= 1
 
 
 def _actualizar() -> str:
@@ -528,8 +598,8 @@ def _copiar_entero(origen: Path, destino: Path) -> None:
 def _borrar(archivo: Path) -> None:
     try:
         archivo.unlink(missing_ok=True)
-    except OSError:
-        pass  # el antivirus lo tiene abierto: no cambia el resultado de la actualización
+    except OSError as e:
+        log.warning("No se pudo borrar %s: %s", archivo.name, e)  # no cambia el resultado de la actualización
 
 
 def _cambio(activo: Path, antes) -> bool:

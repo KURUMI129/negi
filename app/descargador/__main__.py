@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import webbrowser
 
-from . import NOMBRE, motor, puente, rutas
+from . import NOMBRE, motor, puente, registro, rutas
 from .api import Api
 
 ENLACE_WEBVIEW2 = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
@@ -17,13 +18,14 @@ def _aviso(titulo: str, texto: str, botones: int = 0x40) -> int:
 
 def main() -> None:
     import sys
+    registro.configurar()  # los errores que la app tolera quedan en %LOCALAPPDATA%\DescargadorDeVideos\registro
     if "--revisar-actualizacion" in sys.argv[1:]:
         # Lo ejecuta la tarea diaria de Windows: sin ventana, solo revisa y avisa.
         from . import VERSION, notificador
         try:
             notificador.revisar_y_avisar(VERSION)
         except Exception:  # noqa: BLE001 - la tarea nunca debe mostrar errores
-            pass
+            logging.getLogger("descargador").exception("La revisión diaria de versiones falló")
         return
 
     try:
@@ -59,6 +61,7 @@ def main() -> None:
                       MB_YESNO_PREGUNTA_SEGUNDO) != 6:
                 return False
             api._cancelar_y_esperar(10)
+        api._al_cerrar_app()  # un yt-dlp -U en marcha se espera o se detiene, sin dejarlo roto
         return True
 
     ventana.events.closing += al_cerrar

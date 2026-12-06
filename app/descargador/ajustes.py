@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import logging
 import threading
 import uuid
 from pathlib import Path
@@ -33,8 +34,8 @@ def carpeta_descargas() -> str:
                     return ruta.value
             finally:
                 ctypes.windll.ole32.CoTaskMemFree(ruta)
-    except (AttributeError, OSError):
-        pass
+    except (AttributeError, OSError) as e:
+        logging.getLogger(__name__).warning("Windows no dijo dónde está Descargas: %s", e)
     return str(Path.home() / "Downloads")
 
 
@@ -54,8 +55,10 @@ def cargar() -> dict:
         guardados = json.loads(_archivo().read_text(encoding="utf-8"))
         if isinstance(guardados, dict):
             a.update({k: v for k, v in guardados.items() if k in a and isinstance(v, str)})
-    except (OSError, ValueError):
-        pass
+    except FileNotFoundError:
+        pass  # primera vez: se usan los de fábrica
+    except (OSError, ValueError) as e:
+        logging.getLogger(__name__).warning("No se pudieron leer los ajustes; se usan los de fábrica: %s", e)
     if a["modo"] not in MODOS:
         a["modo"] = "max"
     if a["calidad"] not in CALIDADES:

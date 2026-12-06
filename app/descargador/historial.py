@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import threading
 import uuid
 from pathlib import Path
@@ -25,9 +26,10 @@ def _leer(para_escribir: bool = False) -> list[dict]:
         datos = json.loads(_archivo().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
-    except OSError:
+    except OSError as e:
         if para_escribir:
             raise
+        logging.getLogger(__name__).warning("No se pudo leer el historial: %s", e)
         return []
     except ValueError:
         datos = None
