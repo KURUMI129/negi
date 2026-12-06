@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import datetime as dt
+import logging
 import json
 import os
 import subprocess
@@ -161,6 +162,8 @@ class Api:
         self._recientes: set[str] = set()  # archivos terminados en esta sesión
         self._cola = Cola(self._emitir)
         self._version_nueva: dict | None = None
+        self._revisado = False  # la revisión al abrir se hace una vez, aunque la página se recargue
+        self._candado_revision = threading.Lock()
 
     # --- uso interno -----------------------------------------------------
     def _conectar(self, ventana) -> None:
@@ -317,8 +320,9 @@ class Api:
         if self._cola.ocupada():
             return "Espera a que terminen las descargas para actualizar."
         resultado = motor.actualizar_ytdlp()
-        self._ajustes["ultima_revision"] = dt.date.today().isoformat()
-        self._guardar()
+        if motor.revision_hecha(resultado):
+            self._ajustes["ultima_revision"] = dt.date.today().isoformat()
+            self._guardar()
         return resultado
 
     def abrir_licencias(self) -> None:
@@ -339,8 +343,12 @@ class Api:
             return "Ya tienes la versión más reciente de Negi."
 
         def trabajo() -> None:
-            error = actualizador.descargar_e_instalar(
-                info, lambda pct: self._emitir({"tipo": "actualizando", "pct": pct}))
+            try:
+                error = actualizador.descargar_e_instalar(
+                    info, lambda pct: self._emitir({"tipo": "actualizando", "pct": pct}))
+            except Exception:  # noqa: BLE001 - la interfaz nunca debe quedarse en "actualizando"
+                logging.getLogger(__name__).exception("Falló la actualización de Negi")
+                error = "No se pudo actualizar Negi. Inténtalo más tarde."
             if error:
                 self._emitir({"tipo": "actualizando", "error": error})
             elif self._ventana:
@@ -377,10 +385,15 @@ class Api:
         return notificador.registrar_tarea(Path(sys.executable)) if activo else notificador.borrar_tarea()
 
     def _revisar_al_abrir(self) -> None:
+        with self._candado_revision:
+            if self._revisado:
+                return  # la página se recargó (F5 o un error de la interfaz): ya se revisó al abrir
+            self._revisado = True
         if rutas.es_instalada() and self._ajustes.get("aviso_cerrada") != "no":
             threading.Thread(target=self.cambiar_aviso_cerrada, args=(True,), daemon=True).start()
 
         def buscar_app() -> None:
+            actualizador.barrer_instaladores_viejos()  # el instalador de la última actualización ya no hace falta
             self._version_nueva = actualizador.buscar(VERSION)
             if self._version_nueva:
                 self._emitir({"tipo": "version_nueva", "version": self._version_nueva["version"],
@@ -392,8 +405,10 @@ class Api:
             return
 
         def trabajo() -> None:
+            if self._cola.ocupada():
+                return  # no se cambia yt-dlp con descargas en curso; se intenta al volver a abrir Negi
             resultado = motor.actualizar_ytdlp()
-            if not resultado.startswith("No se pudo"):
+            if motor.revision_hecha(resultado):
                 self._ajustes["ultima_revision"] = hoy
                 self._guardar()
             if resultado.startswith("Actualizado"):

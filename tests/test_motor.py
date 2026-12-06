@@ -1,3 +1,4 @@
+from pathlib import Path
 import threading
 
 import pytest
@@ -399,3 +400,87 @@ def test_matar_arbol_tiene_tiempo_limite(monkeypatch):
     monkeypatch.setattr(motor.subprocess, "run", colgado)
     motor._matar_arbol(1234)  # no debe lanzar
     assert vistos and vistos[0] is not None and vistos[0] <= 30
+
+
+def test_actualizar_restaura_si_el_nuevo_yt_dlp_no_arranca(monkeypatch, datos, tmp_path):
+    import subprocess
+    falso = tmp_path / "yt-dlp.exe"
+    falso.write_bytes(b"x" * 100)
+    monkeypatch.setattr(rutas, "ytdlp_activo", lambda: falso)
+
+    def ejecutar(args, timeout):
+        if args == ["-U"]:
+            falso.write_bytes(b"roto")  # la descarga de la actualización quedó truncada
+            return subprocess.CompletedProcess([], 0, b"Updated yt-dlp to stable@2026.12.01", b"")
+        return subprocess.CompletedProcess([], 1, b"", b"no es un programa valido")
+
+    monkeypatch.setattr(motor, "_ejecutar", ejecutar)
+    assert motor.actualizar_ytdlp().startswith("No se pudo")
+    assert falso.read_bytes() == b"x" * 100
+
+
+def _bin_con_respaldo(datos, monkeypatch, activo_arranca, respaldo=b"version buena anterior", edad=3600):
+    import os
+    import subprocess
+    import time
+    (datos / "bin").mkdir(parents=True)
+    activo = datos / "bin" / "yt-dlp.exe"
+    activo.write_bytes(b"actual")
+    r = datos / "bin" / "yt-dlp.respaldo"
+    r.write_bytes(respaldo)
+    os.utime(r, (time.time() - edad, time.time() - edad))
+    monkeypatch.setattr(rutas, "ytdlp_activo", lambda: activo)
+    monkeypatch.setattr(motor, "_ejecutar", lambda a, timeout: subprocess.CompletedProcess(a, 0 if activo_arranca else 1))
+    return activo, r
+
+
+def test_reparar_restaura_tras_actualizacion_interrumpida(datos, monkeypatch):
+    activo, respaldo = _bin_con_respaldo(datos, monkeypatch, activo_arranca=False)
+    motor.reparar_ytdlp()
+    assert activo.read_bytes() == b"version buena anterior" and not respaldo.exists()
+
+
+def test_reparar_no_pisa_un_yt_dlp_que_funciona_con_un_respaldo_a_medias(datos, monkeypatch):
+    # El disco se llenó mientras se copiaba el respaldo: el respaldo está truncado y el actual está sano.
+    activo, respaldo = _bin_con_respaldo(datos, monkeypatch, activo_arranca=True, respaldo=b"trunc")
+    motor.reparar_ytdlp()
+    assert activo.read_bytes() == b"actual" and not respaldo.exists()
+
+
+def test_reparar_no_toca_la_actualizacion_de_otra_ventana_de_negi(datos, monkeypatch):
+    activo, respaldo = _bin_con_respaldo(datos, monkeypatch, activo_arranca=False, edad=5)
+    motor.reparar_ytdlp()  # el respaldo es de hace segundos: otra ventana está actualizando ahora mismo
+    assert activo.read_bytes() == b"actual" and respaldo.exists()
+
+
+def test_respaldo_a_medias_no_queda_con_el_nombre_bueno(monkeypatch, datos, tmp_path):
+    import shutil
+    falso = tmp_path / "yt-dlp.exe"
+    falso.write_bytes(b"x" * 100)
+    monkeypatch.setattr(rutas, "ytdlp_activo", lambda: falso)
+
+    def copia_cortada(origen, destino):
+        Path(destino).write_bytes(b"x" * 10)
+        raise OSError("disco lleno")
+
+    monkeypatch.setattr(shutil, "copy2", copia_cortada)
+    assert motor.actualizar_ytdlp().startswith("No se pudo")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["yt-dlp.exe"]
+
+
+def test_actualizacion_buena_cuenta_aunque_no_se_pueda_borrar_el_respaldo(monkeypatch, datos, tmp_path):
+    import subprocess
+    falso = tmp_path / "yt-dlp.exe"
+    falso.write_bytes(b"x" * 100)
+    monkeypatch.setattr(rutas, "ytdlp_activo", lambda: falso)
+    monkeypatch.setattr(motor, "_ejecutar", lambda a, timeout: subprocess.CompletedProcess(
+        a, 0, b"yt-dlp is up to date", b""))
+    original = Path.unlink
+
+    def bloqueado(self, missing_ok=False):
+        if self.suffix == ".respaldo":
+            raise PermissionError("el antivirus lo tiene abierto")
+        return original(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", bloqueado)
+    assert motor.actualizar_ytdlp() == motor.AL_DIA

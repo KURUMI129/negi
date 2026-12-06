@@ -5,7 +5,7 @@ from __future__ import annotations
 import ctypes
 import webbrowser
 
-from . import NOMBRE, puente, rutas
+from . import NOMBRE, motor, puente, rutas
 from .api import Api
 
 ENLACE_WEBVIEW2 = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
@@ -36,6 +36,7 @@ def main() -> None:
         # Se prepara yt-dlp antes de abrir la ventana, para que la vista previa y la revisión de
         # actualizaciones no lo copien al mismo tiempo en el primer arranque.
         rutas.ytdlp_activo()
+        motor.reparar_ytdlp()
     except OSError as e:
         _aviso(NOMBRE, f"No se pudo preparar el programa:\n{e}\n\nPrueba a reinstalarlo.", 0x10)
         return

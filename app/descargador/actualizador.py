@@ -6,8 +6,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -20,6 +22,8 @@ INSTALADOR = "Negi-Setup.exe"
 MAX_TAMANO = 400 * 1024 * 1024  # el instalador real pesa ~114 MB; nada más grande se acepta
 ORIGENES_PERMITIDOS = ("https://github.com/", "https://objects.githubusercontent.com/")
 _HASH = re.compile(r"\b[0-9a-fA-F]{64}\b")
+PREFIJO_CARPETA = "negi-instalador-"
+VIDA_CARPETA = 24 * 3600  # una carpeta de instalador más vieja ya no se está usando
 
 
 def _numeros(version: str) -> tuple[int, ...] | None:
@@ -111,11 +115,33 @@ def verificar(archivo: Path, texto_huella: str) -> bool:
     return h.hexdigest().lower() == m.group(0).lower()
 
 
+def barrer_instaladores_viejos() -> None:
+    """Borra las carpetas de instaladores de Negi de días anteriores (nunca enlaces ni carpetas de otros)."""
+    try:
+        carpetas = list(Path(tempfile.gettempdir()).glob(PREFIJO_CARPETA + "*"))
+    except OSError:
+        return
+    limite = time.time() - VIDA_CARPETA
+    for c in carpetas:
+        try:
+            if c.is_symlink() or c.is_junction() or not c.is_dir() or c.stat().st_mtime > limite:
+                continue
+            shutil.rmtree(c, ignore_errors=True)
+        except OSError:
+            pass
+
+
 def descargar_e_instalar(info: dict, al_progreso: Callable[[float], None]) -> str | None:
     """Baja el instalador, lo verifica y lo lanza. Devuelve None si todo bien, o un mensaje de error."""
     if _numeros(info.get("version", "")) is None:  # solo números y puntos: nunca una ruta
         return "La versión publicada no es válida; no se instaló nada."
-    destino = Path(tempfile.gettempdir()) / f"Negi-Setup-{info['version']}.exe"
+    barrer_instaladores_viejos()
+    # Carpeta nueva con nombre al azar: nadie puede dejar preparado un "Negi-Setup-x.exe" con el nombre de siempre.
+    try:
+        carpeta = Path(tempfile.mkdtemp(prefix=PREFIJO_CARPETA, dir=tempfile.gettempdir()))
+    except OSError:
+        return "No hay espacio o permiso en la carpeta temporal para bajar la actualización."
+    destino = carpeta / f"Negi-Setup-{info['version']}.exe"
     try:
         with _abrir(info["sha256"]) as r:
             huella = r.read(4096).decode("utf-8", "replace")
@@ -132,11 +158,15 @@ def descargar_e_instalar(info: dict, al_progreso: Callable[[float], None]) -> st
                 if total:
                     al_progreso(hecho * 100 / total)
     except (OSError, ValueError):
-        destino.unlink(missing_ok=True)
+        shutil.rmtree(carpeta, ignore_errors=True)
         return "No se pudo descargar la actualización. Revisa tu conexión e inténtalo más tarde."
     if not verificar(destino, huella):
-        destino.unlink(missing_ok=True)
+        shutil.rmtree(carpeta, ignore_errors=True)
         return "La actualización descargada no pasó la verificación de seguridad y se borró."
     # El instalador cierra Negi, lo actualiza y lo vuelve a abrir solo.
-    subprocess.Popen([str(destino), "/SILENT", "/CURRENTUSER", "/NORESTART"], close_fds=True)
+    try:
+        subprocess.Popen([str(destino), "/SILENT", "/CURRENTUSER", "/NORESTART"], close_fds=True)
+    except OSError:
+        shutil.rmtree(carpeta, ignore_errors=True)
+        return "Windows no dejó abrir el instalador (¿lo bloqueó el antivirus?). Inténtalo más tarde."
     return None

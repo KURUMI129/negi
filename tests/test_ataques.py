@@ -646,3 +646,156 @@ def test_vigilante_no_corta_una_conversion_larga_que_avanza_en_silencio(monkeypa
     monkeypatch.setattr(motor, "INACTIVIDAD", 1)
     final = _descarga_vigilada(monkeypatch, tmp_path, FALSO_FFMPEG_CALLADO)
     assert final["tipo"] == "listo"
+
+
+# --- Tanda 2.3.3: el actualizador de la PC ---------------------------------------------------------------------------
+class _HiloInmediato:
+    def __init__(self, target, args=(), daemon=None):
+        self._t, self._a = target, args
+
+    def start(self):
+        self._t(*self._a)
+
+
+def _api_revisando(monkeypatch, resultado="Ya tienes la versión más reciente."):
+    from descargador import actualizador, api as api_mod, rutas
+    llamadas = {"app": 0, "motor": 0}
+    monkeypatch.setattr(api_mod.threading, "Thread", _HiloInmediato)
+    monkeypatch.setattr(rutas, "es_instalada", lambda: False)
+    monkeypatch.setattr(actualizador, "buscar", lambda v: llamadas.__setitem__("app", llamadas["app"] + 1))
+    monkeypatch.setattr(motor, "actualizar_ytdlp", lambda: llamadas.__setitem__("motor", llamadas["motor"] + 1)
+                        or resultado)
+    api = Api()
+    monkeypatch.setattr(api, "_guardar", lambda: None)
+    return api, llamadas
+
+
+def test_ataque_recargar_la_pagina_no_repite_la_revision(datos, monkeypatch):
+    api, llamadas = _api_revisando(monkeypatch)
+    api._ajustes.pop("ultima_revision", None)
+    api._revisar_al_abrir()
+    api._ajustes.pop("ultima_revision", None)
+    api._revisar_al_abrir()  # la página se recargó (F5 o un error de la interfaz): no se busca otra vez
+    assert llamadas == {"app": 1, "motor": 1}
+
+
+def test_revision_ocupada_no_cuenta_como_hecha(datos, monkeypatch):
+    api, _ = _api_revisando(monkeypatch, "Ya se está buscando una actualización.")
+    api._ajustes.pop("ultima_revision", None)
+    api._revisar_al_abrir()
+    assert "ultima_revision" not in api._ajustes
+
+
+def test_revision_al_abrir_no_cambia_yt_dlp_mientras_hay_descargas(datos, monkeypatch):
+    api, llamadas = _api_revisando(monkeypatch)
+    monkeypatch.setattr(api._cola, "ocupada", lambda: True)
+    api._ajustes.pop("ultima_revision", None)
+    api._revisar_al_abrir()
+    assert llamadas["motor"] == 0 and "ultima_revision" not in api._ajustes
+
+
+def test_ataque_instalador_plantado_en_temp_no_se_usa(monkeypatch, tmp_path):
+    import hashlib
+    from descargador import actualizador
+    monkeypatch.setattr(actualizador.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(actualizador.tempfile, "tempdir", str(tmp_path))
+    plantado = tmp_path / "Negi-Setup-9.9.9.exe"
+    plantado.write_bytes(b"PLANTADO")  # otro programa lo dejó listo con el nombre fijo de siempre
+    bueno = b"INSTALADOR BUENO"
+    lanzados = []
+    monkeypatch.setattr(actualizador.subprocess, "Popen", lambda a, **k: lanzados.append(Path(a[0])))
+    monkeypatch.setattr(actualizador, "_abrir", lambda url, timeout=15: _RespuestaFalsa(
+        hashlib.sha256(bueno).hexdigest().encode() if url.endswith("/h") else bueno))
+    assert actualizador.descargar_e_instalar(_info(), lambda p: None) is None
+    assert plantado.read_bytes() == b"PLANTADO"
+    assert len(lanzados) == 1 and lanzados[0] != plantado and lanzados[0].read_bytes() == bueno
+    assert lanzados[0].parent.parent == tmp_path and lanzados[0].parent.name.startswith("negi-instalador-")
+
+
+def test_descarga_espera_a_que_termine_la_actualizacion_de_yt_dlp(monkeypatch, tmp_path):
+    import time
+    monkeypatch.setattr(motor, "_comando", lambda args: [sys.executable, "-c", "print('hola')"])
+    d = motor.Descarga("https://x.com/v", "max", str(tmp_path), lambda e: None)
+    with motor._candado_actualizar:  # -U está cambiando yt-dlp.exe: arrancarlo ahora fallaría
+        hilo = threading.Thread(target=d._trabajar, daemon=True)
+        hilo.start()
+        time.sleep(1)
+        assert d.proceso is None
+    hilo.join(30)
+    assert d.proceso is not None
+
+
+def test_instaladores_viejos_se_borran_y_lo_ajeno_no(monkeypatch, tmp_path):
+    import os
+    import time
+    from descargador import actualizador
+    monkeypatch.setattr(actualizador.tempfile, "gettempdir", lambda: str(tmp_path))
+    viejo, nuevo, ajeno = (tmp_path / n for n in ("negi-instalador-viejo", "negi-instalador-nuevo", "otra-app"))
+    for c in (viejo, nuevo, ajeno):
+        c.mkdir()
+        (c / "Negi-Setup-1.0.0.exe").write_bytes(b"x")
+    hace_dos_dias = time.time() - 2 * 24 * 3600
+    for c in (viejo, ajeno):
+        os.utime(c, (hace_dos_dias, hace_dos_dias))
+    actualizador.barrer_instaladores_viejos()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["negi-instalador-nuevo", "otra-app"]
+
+
+def test_buscar_actualizacion_a_mano_que_falla_no_cuenta_como_hecha(datos, monkeypatch):
+    monkeypatch.setattr(motor, "actualizar_ytdlp", lambda: "No se pudo buscar actualizaciones. Revisa tu conexión.")
+    api = Api()
+    monkeypatch.setattr(api, "_guardar", lambda: None)
+    api._ajustes.pop("ultima_revision", None)
+    api.buscar_actualizacion()
+    assert "ultima_revision" not in api._ajustes
+
+
+def test_cancelar_mientras_espera_la_actualizacion_no_se_cuelga(monkeypatch, tmp_path):
+    import time
+    monkeypatch.setattr(motor, "_comando", lambda args: [sys.executable, "-c", "print('hola')"])
+    eventos = []
+    d = motor.Descarga("https://x.com/v", "max", str(tmp_path), eventos.append)
+    with motor._candado_actualizar:
+        hilo = threading.Thread(target=d._trabajar, daemon=True)
+        hilo.start()
+        time.sleep(0.5)
+        inicio = time.monotonic()
+        d.cancelar()
+        hilo.join(5)
+        assert not hilo.is_alive() and time.monotonic() - inicio < 3
+    assert d.proceso is None and eventos[-1]["tipo"] == "cancelado"
+
+
+def test_instalador_que_windows_no_deja_abrir_no_rompe_ni_deja_basura(monkeypatch, tmp_path):
+    import hashlib
+    from descargador import actualizador
+    monkeypatch.setattr(actualizador.tempfile, "gettempdir", lambda: str(tmp_path))
+    bueno = b"INSTALADOR BUENO"
+
+    def bloqueado(*a, **k):
+        raise OSError("el antivirus bloqueó el archivo")
+
+    monkeypatch.setattr(actualizador.subprocess, "Popen", bloqueado)
+    monkeypatch.setattr(actualizador, "_abrir", lambda url, timeout=15: _RespuestaFalsa(
+        hashlib.sha256(bueno).hexdigest().encode() if url.endswith("/h") else bueno))
+    assert actualizador.descargar_e_instalar(_info(), lambda p: None)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_sin_carpeta_temporal_el_instalador_avisa(monkeypatch, tmp_path):
+    from descargador import actualizador
+
+    def lleno(**k):
+        raise OSError("disco lleno")
+
+    monkeypatch.setattr(actualizador.tempfile, "mkdtemp", lleno)
+    assert actualizador.descargar_e_instalar(_info(), lambda p: None)
+
+
+def test_al_abrir_se_barren_los_instaladores_viejos(datos, monkeypatch):
+    from descargador import actualizador
+    api, _ = _api_revisando(monkeypatch)
+    barridos = []
+    monkeypatch.setattr(actualizador, "barrer_instaladores_viejos", lambda: barridos.append(1))
+    api._revisar_al_abrir()
+    assert barridos == [1]

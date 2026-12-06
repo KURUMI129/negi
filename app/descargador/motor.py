@@ -387,6 +387,12 @@ class Descarga:
         try:
             Path(self.carpeta).mkdir(parents=True, exist_ok=True)
             barrer_temporales_viejas(Path(self.carpeta))
+            # Si -U está cambiando yt-dlp.exe se espera a que termine (abrirlo a medias falla), sin dejar de
+            # escuchar a «Cancelar».
+            while not _candado_actualizar.acquire(timeout=0.3):
+                if self.cancelada:
+                    return archivos, ultimo_error, codigo
+            _candado_actualizar.release()
             self.proceso = subprocess.Popen(
                 _comando(argumentos(self.modo, self.carpeta, self.url, self.lista, self.calidad,
                                     self.subtitulos, self.recorte, str(self._temporal))),
@@ -444,6 +450,34 @@ def version_ytdlp() -> str:
         return "?"
 
 
+AL_DIA = "Ya tienes la versión más reciente."
+NO_SE_PUDO_ACTUALIZAR = "No se pudo buscar actualizaciones. Revisa tu conexión e inténtalo más tarde."
+
+
+RESPALDO_RECIENTE = 15 * 60  # un respaldo más nuevo es de otra ventana de Negi que está actualizando ahora
+
+
+def reparar_ytdlp() -> None:
+    """Al arrancar: si quedó el respaldo de una actualización, Negi se cerró (o se fue la luz) a mitad de ella.
+    Solo se vuelve a la versión anterior si el yt-dlp actual no arranca (el respaldo también pudo quedar a medias)."""
+    activo = rutas.ytdlp_activo()
+    respaldo = activo.with_suffix(".respaldo")
+    try:
+        if not respaldo.is_file() or time.time() - respaldo.stat().st_mtime < RESPALDO_RECIENTE:
+            return
+        if _arranca(activo):
+            respaldo.unlink()
+        else:
+            os.replace(respaldo, activo)
+    except OSError:
+        pass  # bloqueado: se intenta en el próximo arranque
+
+
+def revision_hecha(resultado: str) -> bool:
+    """Solo cuenta como revisado hoy si de verdad se preguntó y respondió (no si estaba ocupado o falló)."""
+    return resultado == AL_DIA or resultado.startswith("Actualizado")
+
+
 def actualizar_ytdlp() -> str:
     """Actualiza la copia de yt-dlp con su mecanismo oficial. Nunca la deja rota ni corre dos veces a la vez."""
     if not _candado_actualizar.acquire(blocking=False):
@@ -451,7 +485,7 @@ def actualizar_ytdlp() -> str:
     try:
         return _actualizar()
     except OSError:
-        return "No se pudo buscar actualizaciones. Revisa tu conexión e inténtalo más tarde."
+        return NO_SE_PUDO_ACTUALIZAR
     finally:
         _candado_actualizar.release()
 
@@ -459,20 +493,58 @@ def actualizar_ytdlp() -> str:
 def _actualizar() -> str:
     activo = rutas.ytdlp_activo()
     respaldo = activo.with_suffix(".respaldo")
-    shutil.copy2(activo, respaldo)
+    antes = activo.stat()
+    _copiar_entero(activo, respaldo)  # si Negi se cierra a mitad de -U, reparar_ytdlp lo usa al volver a abrir
     try:
         r = _ejecutar(["-U"], timeout=180)
         texto = limpiar((r.stdout + r.stderr).decode("utf-8", "replace"))
     except (OSError, subprocess.TimeoutExpired) as e:
         texto = f"ERROR: {e}"
-    finally:
-        if not activo.is_file() or activo.stat().st_size == 0:
-            shutil.copy2(respaldo, activo)
-        respaldo.unlink(missing_ok=True)
+    if _cambio(activo, antes) and not _arranca(activo):
+        shutil.copy2(respaldo, activo)  # quedó vacío, truncado o dañado: se vuelve a la versión anterior
+        _borrar(respaldo)
+        return NO_SE_PUDO_ACTUALIZAR
+    _borrar(respaldo)
     bajo = texto.lower()
     if "up to date" in bajo:
-        return "Ya tienes la versión más reciente."
+        return AL_DIA
     m = re.search(r"updated yt-dlp to\s+\S*?([\d.]+)", texto, re.IGNORECASE)
     if m:
         return f"Actualizado a la versión {m.group(1)}."
-    return "No se pudo buscar actualizaciones. Revisa tu conexión e inténtalo más tarde."
+    return NO_SE_PUDO_ACTUALIZAR
+
+
+def _copiar_entero(origen: Path, destino: Path) -> None:
+    """Copia a un temporal y renombra: nunca queda un respaldo a medias con el nombre bueno (disco lleno)."""
+    temporal = destino.with_name(destino.name + ".tmp")
+    try:
+        shutil.copy2(origen, temporal)
+        os.replace(temporal, destino)
+    except OSError:
+        _borrar(temporal)
+        raise
+
+
+def _borrar(archivo: Path) -> None:
+    try:
+        archivo.unlink(missing_ok=True)
+    except OSError:
+        pass  # el antivirus lo tiene abierto: no cambia el resultado de la actualización
+
+
+def _cambio(activo: Path, antes) -> bool:
+    try:
+        ahora = activo.stat()
+    except OSError:
+        return True
+    return (ahora.st_size, ahora.st_mtime_ns) != (antes.st_size, antes.st_mtime_ns)
+
+
+def _arranca(activo: Path) -> bool:
+    """El yt-dlp nuevo tiene que abrir y decir su versión; si no, la actualización llegó rota."""
+    try:
+        if activo.stat().st_size == 0:
+            return False
+        return _ejecutar(["--version"], timeout=60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
