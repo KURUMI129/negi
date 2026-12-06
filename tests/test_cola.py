@@ -146,3 +146,18 @@ def test_cola_dos_videos_reales(datos, tmp_path):
     _esperar_vacia(c, limite=240)
     assert _finales(ev) == [("listo", "zoo mp4"), ("listo", "zoo mp3")]
     assert sorted(p.suffix for p in tmp_path.iterdir()) == [".mp3", ".mp4"]
+
+
+def test_cola_no_se_traba_si_la_ventana_falla_al_recibir_un_aviso(datos):
+    eventos = []
+
+    def emitir(e):
+        eventos.append(e)
+        if e["tipo"] in ("progreso", "listo"):
+            raise RuntimeError("la ventana ya no responde")
+
+    c = Cola(emitir, fabrica=DescargaFalsa)
+    c.agregar("ok1", "max", None, "C:/v", titulo="ok1")
+    c.agregar("ok2", "max", None, "C:/v", titulo="ok2")
+    _esperar_vacia(c)
+    assert [e["titulo"] for e in eventos if e["tipo"] == "listo"] == ["ok1", "ok2"]

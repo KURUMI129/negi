@@ -97,3 +97,16 @@ def test_api_cambiar_celebracion(datos):
     for malo in ("no", "false", 0, 1, None, [True]):
         assert api.cambiar_celebracion(malo) is False
     assert api.info()["celebrar"] == "si"
+
+
+def test_recorte_no_cree_una_duracion_absurda_del_sitio():
+    from descargador.api import _leer_recorte
+    for absurda in (1e308, float("inf"), float("nan"), -5, True):
+        recorte, error = _leer_recorte("1:30", "", absurda)
+        assert error is None and recorte == (90.0, float("inf"))
+
+
+def test_recorte_desde_despues_del_final():
+    from descargador.api import _leer_recorte
+    recorte, error = _leer_recorte("0:30", "", 19)
+    assert recorte is None and "final" in error

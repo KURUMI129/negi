@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import uuid
 from typing import Callable
@@ -71,8 +72,15 @@ class Cola:
             descarga.esperar(timeout)
 
     # --- interno ---------------------------------------------------------
+    def _avisar(self, evento: dict) -> None:
+        """Si la ventana falla al recibir un aviso, la cola sigue: nunca se queda trabada por eso."""
+        try:
+            self._emitir(evento)
+        except Exception:  # noqa: BLE001 - la interfaz puede fallar de muchas formas
+            logging.getLogger(__name__).exception("La ventana no recibió el aviso %s", evento.get("tipo"))
+
     def _avisar_lista(self) -> None:
-        self._emitir({"tipo": "cola", "elementos": self.elementos()})
+        self._avisar({"tipo": "cola", "elementos": self.elementos()})
 
     def _siguiente(self) -> None:
         with self._candado:
@@ -98,7 +106,7 @@ class Cola:
         if evento["tipo"] == "progreso":
             e["pct"] = evento.get("pct")
         if evento["tipo"] not in FINALES:
-            self._emitir(evento)
+            self._avisar(evento)
             return
         if evento["tipo"] == "listo":
             try:
@@ -112,6 +120,6 @@ class Cola:
             self._descarga = None
             quedan = len(self._espera)
         evento["quedan"] = quedan
-        self._emitir(evento)
+        self._avisar(evento)
         self._avisar_lista()
         self._siguiente()

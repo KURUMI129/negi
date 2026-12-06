@@ -32,6 +32,10 @@ PLANTILLA_PROGRESO = ("download:PROG %(progress._percent_str)s|%(progress._speed
                       "%(progress._eta_str)s|%(info.vcodec)s|%(info.id)s")
 PLANTILLA_PROCESO = "postprocess:POST %(progress.postprocessor)s"
 
+LIMITE_SISTEMA = 30  # segundos para taskkill: si se cuelga, la app sigue
+INACTIVIDAD = 30 * 60  # yt-dlp o ffmpeg sin escribir nada en este tiempo: la descarga se colgó
+MARGEN_DISCO = 2**30  # se detiene si el disco baja de 1 GB libre (un video sin fin lo llenaría)
+CADA_VIGILANTE = 2.0
 PREFIJO_TEMPORAL = ".negi-temporal-"
 _TEMPORAL_NEGI = re.compile(r"\.negi-temporal-[0-9a-f]{16}")
 VIDA_TEMPORAL = 24 * 3600  # una carpeta temporal más vieja que esto quedó de un cierre inesperado
@@ -67,7 +71,11 @@ def _comando(args: list[str]) -> list[str]:
 
 def _matar_arbol(pid: int) -> None:
     """yt-dlp.exe abre un proceso hijo (y ffmpeg otro): hay que cerrar todo el árbol."""
-    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=SIN_VENTANA)
+    try:
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=SIN_VENTANA,
+                       timeout=LIMITE_SISTEMA)
+    except (subprocess.TimeoutExpired, OSError):
+        pass  # taskkill colgado o ausente: no se bloquea la app por eso
 
 
 def formato(modo: str, calidad: int | None = None) -> list[str]:
@@ -102,6 +110,11 @@ def fallo_de_subtitulos(linea_error: str) -> bool:
     return bool(_FALLO_SUBTITULOS.search(linea_error or ""))
 
 
+def _segundos(x: float) -> str:
+    """Segundos para yt-dlp sin redondear (':g' convertía 12345.678 en 12345.7). 'inf' = hasta el final."""
+    return "inf" if x == float("inf") else f"{x:.3f}".rstrip("0").rstrip(".")
+
+
 def _opciones_extra(modo: str, subtitulos: str, recorte: tuple[float, float] | None) -> list[str]:
     extra: list[str] = []
     if recorte:
@@ -112,7 +125,7 @@ def _opciones_extra(modo: str, subtitulos: str, recorte: tuple[float, float] | N
             extra.append("--embed-subs")
     if recorte:
         inicio, fin = (float(x) for x in recorte)  # números ya validados: nunca texto libre
-        extra += ["--download-sections", f"*{inicio:g}-{fin:g}", "--force-keyframes-at-cuts"]
+        extra += ["--download-sections", f"*{_segundos(inicio)}-{_segundos(fin)}", "--force-keyframes-at-cuts"]
     return extra
 
 
@@ -162,6 +175,13 @@ def leer_linea(linea: str) -> dict | None:
     if linea.startswith("ERROR:") or "ERROR:" in linea[:20]:
         return {"tipo": "error", "texto": linea.strip()}
     return None
+
+
+def _espacio_libre(carpeta: str) -> int:
+    try:
+        return shutil.disk_usage(carpeta).free
+    except OSError:
+        return MARGEN_DISCO + 1  # no se pudo medir: no se corta la descarga por eso
 
 
 def barrer_temporales_viejas(carpeta: Path) -> None:
@@ -233,6 +253,12 @@ def resumen_info(info: dict) -> dict:
     }
 
 
+MOTIVOS_PARADA = {
+    "disco": "Se detuvo la descarga: el disco se estaba quedando sin espacio (queda menos de 1 GB libre).",
+    "colgada": "La descarga dejó de avanzar y se detuvo. Inténtalo de nuevo.",
+}
+
+
 class Descarga:
     """Una descarga en segundo plano. Avisa con eventos dict a `al_evento`."""
 
@@ -246,6 +272,9 @@ class Descarga:
         self.cancelada = False
         # Carpeta propia (nombre elegido por Negi, nunca por el sitio) para lo que yt-dlp deja a medias.
         self._temporal = Path(carpeta) / f"{PREFIJO_TEMPORAL}{secrets.token_hex(8)}"
+        self._motivo_parada: str | None = None  # el vigilante la detuvo: "disco" o "colgada"
+        self._candado_parada = threading.Lock()  # cancelar y el vigilante nunca matan el proceso a la vez
+        self._ultima_salida = time.monotonic()
         self._hilo: threading.Thread | None = None
 
     def iniciar(self) -> None:
@@ -259,9 +288,17 @@ class Descarga:
 
     def cancelar(self) -> None:
         self.cancelada = True
-        p = self.proceso
-        if p and p.poll() is None:
-            _matar_arbol(p.pid)
+        if self.proceso:
+            self._detener(self.proceso)
+
+    def _detener(self, proceso: subprocess.Popen, motivo: str | None = None) -> None:
+        """Mata el árbol de yt-dlp una sola vez y solo si sigue vivo (si ya terminó bien, no cuenta como parada)."""
+        with self._candado_parada:
+            if proceso.poll() is not None:
+                return
+            if motivo:
+                self._motivo_parada = motivo
+            _matar_arbol(proceso.pid)
 
     def _limpiar(self) -> None:
         """Borra solo la carpeta temporal de esta descarga: nunca toca archivos de otros programas."""
@@ -303,10 +340,39 @@ class Descarga:
         except (OSError, ValueError):
             return False
 
+    def _vigilar(self, proceso: subprocess.Popen, parar: threading.Event) -> None:
+        """Detiene la descarga si el disco se está llenando (un sitio puede mandar un video sin fin y sin tamaño:
+        --max-filesize no lo frena) o si yt-dlp lleva demasiado tiempo sin decir nada."""
+        tamano, antes = -1, time.monotonic()
+        while not parar.wait(CADA_VIGILANTE):
+            ahora = time.monotonic()
+            if ahora - antes > CADA_VIGILANTE * 10:
+                self._ultima_salida = ahora  # la laptop estuvo suspendida: ese tiempo no cuenta como inactividad
+            antes = ahora
+            if proceso.poll() is not None:
+                return
+            nuevo = self._tamano_temporal()
+            if nuevo != tamano:  # ffmpeg convierte sin escribir nada, pero su archivo crece: eso también es avance
+                tamano, self._ultima_salida = nuevo, ahora
+            if _espacio_libre(self.carpeta) < MARGEN_DISCO:
+                motivo = "disco"
+            elif ahora - self._ultima_salida > INACTIVIDAD:
+                motivo = "colgada"
+            else:
+                continue
+            self._detener(proceso, motivo)
+            return
+
+    def _tamano_temporal(self) -> int:
+        try:
+            return sum(p.stat().st_size for p in self._temporal.iterdir() if p.is_file())
+        except OSError:
+            return 0
+
     def _trabajar(self) -> None:
         archivos, ultimo_error, codigo = self._intento()
         sin_subtitulos = False
-        if (not self.cancelada and not archivos and self.subtitulos != "no"
+        if (not self.cancelada and not self._motivo_parada and not archivos and self.subtitulos != "no"
                 and fallo_de_subtitulos(ultimo_error)):
             # Los subtítulos fallaron (p. ej. YouTube limita con error 429): se baja el video igual, sin ellos.
             self.subtitulos, sin_subtitulos = "no", True
@@ -317,6 +383,7 @@ class Descarga:
         archivos: list[str] = []
         ultimo_error = ""
         codigo = -1
+        parar_vigilante = threading.Event()
         try:
             Path(self.carpeta).mkdir(parents=True, exist_ok=True)
             barrer_temporales_viejas(Path(self.carpeta))
@@ -327,7 +394,10 @@ class Descarga:
                 creationflags=SIN_VENTANA, env=_entorno())
             if self.cancelada:  # canceló justo mientras arrancaba
                 self.cancelar()
+            self._ultima_salida = time.monotonic()
+            threading.Thread(target=self._vigilar, args=(self.proceso, parar_vigilante), daemon=True).start()
             for crudo in self.proceso.stdout:
+                self._ultima_salida = time.monotonic()
                 evento = leer_linea(crudo.decode("utf-8", "replace"))
                 if evento is None:
                     continue
@@ -342,6 +412,8 @@ class Descarga:
             codigo = self.proceso.wait()
         except (OSError, ValueError) as e:  # ValueError: enlace con caracter nulo u otro argumento inválido
             ultimo_error = str(e)
+        finally:
+            parar_vigilante.set()
         return archivos, ultimo_error, codigo
 
     def _final(self, archivos: list[str], ultimo_error: str, codigo: int, sin_subtitulos: bool) -> None:
@@ -352,6 +424,8 @@ class Descarga:
                 self._limpiar()  # pase lo que pase, la carpeta temporal no queda huérfana
             if self.cancelada:
                 self.al_evento({"tipo": "cancelado"})
+            elif self._motivo_parada and not (archivos and codigo == 0):
+                self.al_evento({"tipo": "error", "texto": MOTIVOS_PARADA[self._motivo_parada]})
             elif archivos and (codigo == 0 or self.lista):
                 # En una lista, si falló algún video pero otros se guardaron, se avisa sin tratarlo como error.
                 self.al_evento({"tipo": "listo", "archivo": archivos[-1], "cantidad": len(archivos),

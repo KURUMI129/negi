@@ -377,3 +377,25 @@ def test_avisa_si_un_subtitulo_no_se_pudo_guardar(monkeypatch, tmp_path):
         raise PermissionError("OneDrive lo tiene bloqueado")
     monkeypatch.setattr(Path, "rename", sin_permiso)
     assert d._recoger_subtitulos([str(tmp_path / "V [a].mp4")]) is False
+
+
+def test_recorte_largo_sin_redondear(tmp_path):
+    a = motor.argumentos("max", str(tmp_path), URL_CORTO, recorte=(12345.678, 86399.999))
+    assert a[a.index("--download-sections") + 1] == "*12345.678-86399.999"
+
+
+def test_recorte_hasta_el_final(tmp_path):
+    a = motor.argumentos("max", str(tmp_path), URL_CORTO, recorte=(90.0, float("inf")))
+    assert a[a.index("--download-sections") + 1] == "*90-inf"
+
+
+def test_matar_arbol_tiene_tiempo_limite(monkeypatch):
+    import subprocess
+    vistos = []
+
+    def colgado(args, **k):
+        vistos.append(k.get("timeout"))
+        raise subprocess.TimeoutExpired(args, k.get("timeout") or 0)
+    monkeypatch.setattr(motor.subprocess, "run", colgado)
+    motor._matar_arbol(1234)  # no debe lanzar
+    assert vistos and vistos[0] is not None and vistos[0] <= 30

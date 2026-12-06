@@ -73,3 +73,17 @@ def test_revisar_respeta_casilla_apagada(monkeypatch, datos):
     ajustes.guardar(a)
     monkeypatch.setattr(notificador.actualizador, "buscar", lambda v: (_ for _ in ()).throw(AssertionError))
     assert notificador.revisar_y_avisar("1.4.0") is None
+
+
+def test_schtasks_tiene_tiempo_limite(monkeypatch, tmp_path):
+    vistos = []
+
+    def colgado(args, **k):
+        vistos.append(k.get("timeout"))
+        raise subprocess.TimeoutExpired(args, k.get("timeout") or 0)
+    monkeypatch.setattr(notificador.subprocess, "run", colgado)
+    exe = tmp_path / "Negi.exe"
+    exe.write_bytes(b"x")
+    assert notificador.registrar_tarea(exe) is False
+    assert notificador.borrar_tarea() is False
+    assert len(vistos) == 2 and all(t is not None and t <= 30 for t in vistos)

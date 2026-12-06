@@ -18,12 +18,31 @@ def _archivo() -> Path:
     return rutas.dir_datos() / "historial.json"
 
 
-def _leer() -> list[dict]:
+def _leer(para_escribir: bool = False) -> list[dict]:
+    """Con `para_escribir`, nunca devuelve [] sobre un historial que existe pero no se pudo leer: así una escritura
+    no lo borra. Uno bloqueado (OneDrive, antivirus) lanza OSError; uno dañado se guarda aparte antes."""
     try:
         datos = json.loads(_archivo().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return []
-    return [e for e in datos if isinstance(e, dict) and "id" in e] if isinstance(datos, list) else []
+    except OSError:
+        if para_escribir:
+            raise
+        return []
+    except ValueError:
+        datos = None
+    if not isinstance(datos, list):
+        if para_escribir:
+            _apartar_corrupto()
+        return []
+    return [e for e in datos if isinstance(e, dict) and "id" in e]
+
+
+def _apartar_corrupto() -> None:
+    """Un historial dañado no se sobrescribe: se guarda aparte por si se quiere recuperar a mano. Si no se
+    puede apartar, lanza OSError y la escritura no ocurre."""
+    sello = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    _archivo().rename(_archivo().with_name(f"historial.corrupto-{sello}-{uuid.uuid4().hex[:4]}.json"))
 
 
 def _escribir(lista: list[dict]) -> None:
@@ -46,13 +65,13 @@ def agregar(entrada: dict) -> dict:
     nueva = {**entrada, "id": uuid.uuid4().hex[:12], "fecha": dt.datetime.now().isoformat(timespec="minutes")}
     nueva.pop("existe", None)
     with _candado:
-        _escribir([nueva, *_leer()][:MAXIMO])
+        _escribir([nueva, *_leer(para_escribir=True)][:MAXIMO])
     return nueva
 
 
 def quitar(ident: str) -> None:
     with _candado:
-        _escribir([e for e in _leer() if e.get("id") != ident])
+        _escribir([e for e in _leer(para_escribir=True) if e.get("id") != ident])
 
 
 def contiene(ruta: str) -> bool:

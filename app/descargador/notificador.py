@@ -30,15 +30,19 @@ def registrar_tarea(exe: Path) -> bool:
     exe = Path(exe)
     if exe.name.lower() != "negi.exe" or not exe.is_file() or '"' in str(exe):
         return False
-    r = subprocess.run(["schtasks", "/Create", "/SC", "DAILY", "/ST", "12:00", "/TN", NOMBRE_TAREA,
-                        "/TR", f'"{exe}" --revisar-actualizacion', "/F"],
-                       capture_output=True, creationflags=SIN_VENTANA)
-    return r.returncode == 0
+    return _schtasks(["/Create", "/SC", "DAILY", "/ST", "12:00", "/TN", NOMBRE_TAREA,
+                      "/TR", f'"{exe}" --revisar-actualizacion', "/F"])
 
 
 def borrar_tarea() -> bool:
-    r = subprocess.run(["schtasks", "/Delete", "/TN", NOMBRE_TAREA, "/F"], capture_output=True,
-                       creationflags=SIN_VENTANA)
+    return _schtasks(["/Delete", "/TN", NOMBRE_TAREA, "/F"])
+
+
+def _schtasks(args: list[str]) -> bool:
+    try:
+        r = subprocess.run(["schtasks", *args], capture_output=True, creationflags=SIN_VENTANA, timeout=30)
+    except subprocess.TimeoutExpired:
+        return False  # el programador de tareas no respondió: se informa como no hecho
     return r.returncode == 0
 
 

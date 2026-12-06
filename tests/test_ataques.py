@@ -582,3 +582,67 @@ def test_subtitulos_aparte_quedan_junto_al_video(monkeypatch, tmp_path):
 def test_subtitulos_dentro_no_dejan_un_srt_suelto(monkeypatch, tmp_path):
     assert _bajar_con_subs(monkeypatch, tmp_path, "dentro")["tipo"] == "listo"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["V [x].mp4"]
+
+
+# ---- Tanda 2.3.2: fiabilidad ----
+
+FALSO_SIN_FIN = (
+    "import time\n"
+    "while True:\n"
+    "    print('PROG    NA|10MiB/s|NA|avc1|x', flush=True)\n"  # un video que nunca termina ni dice su tamaño
+    "    time.sleep(0.05)\n")
+
+
+def _descarga_vigilada(monkeypatch, carpeta, falso):
+    monkeypatch.setattr(motor, "_comando", lambda args: [sys.executable, "-c", falso, *args])
+    monkeypatch.setattr(motor, "CADA_VIGILANTE", 0.1)
+    eventos, fin = [], threading.Event()
+
+    def al(e):
+        eventos.append(e)
+        if e["tipo"] in ("listo", "error", "cancelado"):
+            fin.set()
+
+    motor.Descarga("https://x.com/v", "max", str(carpeta), al).iniciar()
+    assert fin.wait(20), "la descarga no se detuvo"
+    return eventos[-1]
+
+
+def test_ataque_un_video_sin_fin_no_llena_el_disco(monkeypatch, tmp_path):
+    libres = iter([50 * 2**30, 10 * 2**30, 2**29])  # el disco se va llenando
+    monkeypatch.setattr(motor, "_espacio_libre", lambda carpeta: next(libres, 2**29))
+    final = _descarga_vigilada(monkeypatch, tmp_path, FALSO_SIN_FIN)
+    assert final["tipo"] == "error" and "espacio" in final["texto"]
+
+
+def test_una_descarga_colgada_se_detiene(monkeypatch, tmp_path):
+    monkeypatch.setattr(motor, "INACTIVIDAD", 1)
+    final = _descarga_vigilada(monkeypatch, tmp_path, "import time; time.sleep(60)")
+    assert final["tipo"] == "error" and "dejó de avanzar" in final["texto"]
+
+
+def test_vigilante_no_convierte_en_error_una_descarga_que_termino_bien(tmp_path):
+    eventos = []
+    d = motor.Descarga("https://x.com/v", "max", str(tmp_path), eventos.append)
+    d._motivo_parada = "disco"  # el vigilante llegó tarde: yt-dlp ya había terminado bien
+    d._final([str(tmp_path / "v.mp4")], "", 0, False)
+    assert eventos[-1]["tipo"] == "listo"
+
+
+FALSO_FFMPEG_CALLADO = (
+    "import sys, time, pathlib\n"
+    "a = sys.argv\n"
+    "tmp = pathlib.Path(next(x[5:] for x in a if x.startswith('temp:')))\n"
+    "tmp.mkdir(parents=True, exist_ok=True)\n"
+    "carpeta = a[a.index('-P') + 1]\n"
+    "with open(tmp / 'v.mp3', 'wb') as f:\n"  # convierte sin escribir nada en pantalla, pero el archivo crece
+    "    for _ in range(25):\n"
+    "        f.write(b'x' * 1000); f.flush(); time.sleep(0.1)\n"
+    "pathlib.Path(carpeta, 'v.mp3').write_bytes(b'x')\n"
+    "print('FIN ' + str(pathlib.Path(carpeta, 'v.mp3')))\n")
+
+
+def test_vigilante_no_corta_una_conversion_larga_que_avanza_en_silencio(monkeypatch, tmp_path):
+    monkeypatch.setattr(motor, "INACTIVIDAD", 1)
+    final = _descarga_vigilada(monkeypatch, tmp_path, FALSO_FFMPEG_CALLADO)
+    assert final["tipo"] == "listo"

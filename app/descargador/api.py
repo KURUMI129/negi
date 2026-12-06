@@ -101,6 +101,7 @@ def validar_url(url: str) -> str | None:
 SUBTITULOS = ("no", "dentro", "aparte")
 _TIEMPO = re.compile(r"^(\d{1,2}):(\d{1,2}):(\d{1,2}(?:\.\d{1,3})?)$|^(\d{1,4}):(\d{1,2}(?:\.\d{1,3})?)$|^(\d{1,5}(?:\.\d{1,3})?)$")
 MAX_SEGUNDOS = 24 * 3600
+MAX_DURACION_SITIO = 30 * 24 * 3600  # más que esto no es un video real
 
 
 def leer_tiempo(texto: str) -> float | None:
@@ -124,20 +125,28 @@ def leer_tiempo(texto: str) -> float | None:
     return total if 0 <= total <= MAX_SEGUNDOS else None
 
 
+def _duracion_creible(duracion) -> float | None:
+    """La duración la manda el sitio: solo se usa si es un número normal (ni infinito, ni 1e308, ni negativo)."""
+    if isinstance(duracion, bool) or not isinstance(duracion, (int, float)):
+        return None
+    return float(duracion) if 0 < duracion <= MAX_DURACION_SITIO else None
+
+
 def _leer_recorte(desde: str, hasta: str, duracion) -> tuple[tuple[float, float] | None, str | None]:
     desde, hasta = (desde or "").strip(), (hasta or "").strip()
     if not desde and not hasta:
         return None, None
+    duracion = _duracion_creible(duracion)
     ini = leer_tiempo(desde) if desde else 0.0
-    fin = leer_tiempo(hasta) if hasta else (float(duracion) if isinstance(duracion, (int, float)) and duracion > 0
-                                            else float(MAX_SEGUNDOS))
+    fin = leer_tiempo(hasta) if hasta else float("inf")  # sin «Hasta»: hasta el final real del video
     if ini is None or fin is None:
         return None, "Escribe los tiempos así: 1:20 o 1:02:03."
     if ini >= fin:
         return None, "«Desde» debe ser antes que «Hasta»."
-    if isinstance(duracion, (int, float)) and duracion > 0 and fin > duracion + 1:
+    if duracion is not None and (ini >= duracion or (fin != float("inf") and fin > duracion + 1)):
         m, s = divmod(int(duracion), 60)
-        return None, f"«Hasta» pasa del final del video ({m}:{s:02d})."
+        campo = "«Desde»" if ini >= duracion else "«Hasta»"
+        return None, f"{campo} pasa del final del video ({m}:{s:02d})."
     return (ini, fin), None
 
 
@@ -247,7 +256,10 @@ class Api:
         return historial.cargar()
 
     def quitar_historial(self, ident: str) -> None:
-        historial.quitar(ident)
+        try:
+            historial.quitar(ident)
+        except OSError:
+            pass  # el historial está bloqueado o dañado: mejor no tocarlo que perderlo
 
     def llamar_atencion(self) -> None:
         try:
