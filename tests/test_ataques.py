@@ -503,3 +503,82 @@ def test_ataque_explorer_recibe_la_ruta_resuelta_no_la_cruda(api, tmp_path, monk
     api._recientes.add(cruda)
     api.abrir_carpeta(cruda)
     assert llamadas == [["explorer", "/select,", str(Path(cruda).resolve())]]
+
+
+# ---- Tanda 2.3.1: al cancelar solo se borra lo de esta descarga; un .srt previo no se pisa ----
+
+FALSO_LENTO = (
+    "import sys, os, time, pathlib\n"
+    "a = sys.argv\n"
+    "carpeta = a[a.index('-P') + 1]\n"
+    "tmp = next((x[5:] for x in a if x.startswith('temp:')), carpeta)\n"
+    "os.makedirs(tmp, exist_ok=True)\n"
+    "pathlib.Path(tmp, 'Video [SubsPlease].mp4.part').write_bytes(b'x')\n"
+    "print('PROG 10%|1KiB/s|00:10|avc1|SubsPlease', flush=True)\n"  # el id lo elige el sitio
+    "time.sleep(60)\n")
+
+
+def test_ataque_cancelar_no_borra_archivos_de_otros_programas(monkeypatch, tmp_path):
+    monkeypatch.setattr(motor, "_comando", lambda args: [sys.executable, "-c", FALSO_LENTO, *args])
+    carpeta = tmp_path / "Descargas"
+    eventos, fin = [], threading.Event()
+    d = None
+
+    def al(e):
+        eventos.append(e)
+        if e["tipo"] == "progreso" and not (carpeta / "navegador.zip.part").exists():
+            # Mientras Negi descarga, otros programas guardan cosas en la misma carpeta.
+            (carpeta / "Serie [SubsPlease] 1080p.mkv").write_bytes(b"de otro programa")
+            (carpeta / "navegador.zip.part").write_bytes(b"descarga del navegador")
+            d.cancelar()
+        if e["tipo"] in ("listo", "error", "cancelado"):
+            fin.set()
+
+    d = motor.Descarga("https://x.com/v", "max", str(carpeta), al)
+    d.iniciar()
+    assert fin.wait(30), "la descarga no terminó"
+    assert eventos[-1]["tipo"] == "cancelado"
+    assert sorted(p.name for p in carpeta.iterdir()) == ["Serie [SubsPlease] 1080p.mkv", "navegador.zip.part"]
+
+
+FALSO_SUBS = (
+    "import sys, pathlib\n"
+    "a = sys.argv\n"
+    "carpeta = a[a.index('-P') + 1]\n"
+    "subs = next((x[9:] for x in a if x.startswith('subtitle:')), carpeta)\n"
+    "pathlib.Path(subs).mkdir(parents=True, exist_ok=True)\n"
+    "pathlib.Path(subs, 'V [x].es.srt').write_text('del sitio', encoding='utf-8')\n"  # yt-dlp lo sobrescribe
+    "pathlib.Path(carpeta, 'V [x].mp4').write_bytes(b'v')\n"
+    "print('FIN ' + str(pathlib.Path(carpeta, 'V [x].mp4')))\n")
+
+
+def _bajar_con_subs(monkeypatch, carpeta, subtitulos):
+    monkeypatch.setattr(motor, "_comando", lambda args: [sys.executable, "-c", FALSO_SUBS, *args])
+    eventos, fin = [], threading.Event()
+
+    def al(e):
+        eventos.append(e)
+        if e["tipo"] in ("listo", "error", "cancelado"):
+            fin.set()
+
+    motor.Descarga("https://x.com/v", "max", str(carpeta), al, subtitulos=subtitulos).iniciar()
+    assert fin.wait(20), "la descarga no terminó"
+    return eventos[-1]
+
+
+def test_ataque_subtitulos_no_reemplazan_un_srt_que_ya_existia(monkeypatch, tmp_path):
+    tmp_path.joinpath("V [x].es.srt").write_text("ORIGINAL", encoding="utf-8")
+    assert _bajar_con_subs(monkeypatch, tmp_path, "aparte")["tipo"] == "listo"
+    assert tmp_path.joinpath("V [x].es.srt").read_text(encoding="utf-8") == "ORIGINAL"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["V [x].es.srt", "V [x].mp4"]
+
+
+def test_subtitulos_aparte_quedan_junto_al_video(monkeypatch, tmp_path):
+    assert _bajar_con_subs(monkeypatch, tmp_path, "aparte")["tipo"] == "listo"
+    assert tmp_path.joinpath("V [x].es.srt").read_text(encoding="utf-8") == "del sitio"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["V [x].es.srt", "V [x].mp4"]
+
+
+def test_subtitulos_dentro_no_dejan_un_srt_suelto(monkeypatch, tmp_path):
+    assert _bajar_con_subs(monkeypatch, tmp_path, "dentro")["tipo"] == "listo"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["V [x].mp4"]

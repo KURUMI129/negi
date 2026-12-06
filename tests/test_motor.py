@@ -184,18 +184,12 @@ def test_leer_linea_ruido_se_ignora():
     assert motor.leer_linea("") is None
 
 
-def test_basura_tras_cancelar(tmp_path):
-    antes = {"viejo.part"}
-    nombres = ["viejo.part", "Video [id].f399.mp4", "Video [id].f251.webm.part", "Video [id].mkv.ytdl",
-               "Video [id].temp.mkv", "Video [id].webm.part-Frag3", "otro.mkv"]
-    assert sorted(motor.basura_tras_cancelar(nombres, antes, set())) == sorted(nombres[1:6])
-
-
-def test_basura_tras_cancelar_mp3_en_conversion():
-    # Al convertir a MP3, yt-dlp deja "Titulo [id].webm" completo y un "Titulo [id].mp3" a medias.
-    antes = {"Otra cancion [zzz].mp3"}
-    nombres = ["Otra cancion [zzz].mp3", "Cancion [abc].webm", "Cancion [abc].mp3", "descarga del navegador.zip"]
-    assert sorted(motor.basura_tras_cancelar(nombres, antes, {"abc"})) == ["Cancion [abc].mp3", "Cancion [abc].webm"]
+def test_argumentos_carpeta_temporal_propia(tmp_path):
+    tmp = str(tmp_path / ".negi-temporal-ab12")
+    a = motor.argumentos("max", str(tmp_path), URL_CORTO, subtitulos="aparte", temporal=tmp)
+    assert a[a.index("-P") + 1] == str(tmp_path)  # la carpeta final sigue siendo la primera
+    assert f"temp:{tmp}" in a and f"subtitle:{tmp}" in a
+    assert not any(x.startswith("temp:") for x in motor.argumentos("max", str(tmp_path), URL_CORTO))
 
 
 def _comando_colgado(_args):
@@ -326,3 +320,60 @@ def test_cancelar_borra_part(datos, tmp_path):
                          cancelar_al=lambda e: e["tipo"] == "progreso" and (e["pct"] or 0) > 0.5)
     assert eventos[-1]["tipo"] == "cancelado"
     assert list(tmp_path.iterdir()) == []
+
+
+# ---- Tanda 2.3.1 (revisión): la carpeta temporal nunca queda huérfana ----
+
+def test_limpiar_corre_aunque_falle_recoger_subtitulos(monkeypatch, tmp_path):
+    d = motor.Descarga("x", "max", str(tmp_path), lambda e: None, subtitulos="aparte")
+    d._temporal.mkdir()
+    (d._temporal / "a.part").write_bytes(b"x")
+
+    def roto(_archivos):
+        raise RuntimeError("inesperado")
+    monkeypatch.setattr(d, "_recoger_subtitulos", roto)
+    d._final([], "", 1, False)
+    assert not d._temporal.exists()
+
+
+def test_barre_carpetas_temporales_viejas_de_un_cierre_inesperado(tmp_path):
+    import os
+    import time
+    vieja = tmp_path / ".negi-temporal-0123456789abcdef"
+    reciente = tmp_path / ".negi-temporal-fedcba9876543210"
+    ajena = tmp_path / ".negi-temporal-no-es-mia"
+    for c in (vieja, reciente, ajena):
+        c.mkdir()
+        (c / "x.part").write_bytes(b"x")
+    hace_dos_dias = time.time() - 2 * 24 * 3600
+    os.utime(vieja, (hace_dos_dias, hace_dos_dias))
+    os.utime(ajena, (hace_dos_dias, hace_dos_dias))
+    motor.barrer_temporales_viejas(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([ajena.name, reciente.name])
+
+
+def test_carpeta_temporal_con_nombre_largo():
+    import re
+    d = motor.Descarga("x", "max", "C:/d", lambda e: None)
+    assert re.fullmatch(r"\.negi-temporal-[0-9a-f]{16}", d._temporal.name)
+
+
+def test_subtitulo_solo_va_con_su_video_exacto(tmp_path):
+    d = motor.Descarga("x", "max", str(tmp_path), lambda e: None, subtitulos="aparte")
+    d._temporal.mkdir()
+    for n in ("V [a].es.srt", "V [a].extra [b].es.srt"):
+        (d._temporal / n).write_text(n, encoding="utf-8")
+    d._recoger_subtitulos([str(tmp_path / "V [a].mp4")])
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == ["V [a].es.srt"]
+
+
+def test_avisa_si_un_subtitulo_no_se_pudo_guardar(monkeypatch, tmp_path):
+    from pathlib import Path
+    d = motor.Descarga("x", "max", str(tmp_path), lambda e: None, subtitulos="aparte")
+    d._temporal.mkdir()
+    (d._temporal / "V [a].es.srt").write_text("s", encoding="utf-8")
+
+    def sin_permiso(self, destino):
+        raise PermissionError("OneDrive lo tiene bloqueado")
+    monkeypatch.setattr(Path, "rename", sin_permiso)
+    assert d._recoger_subtitulos([str(tmp_path / "V [a].mp4")]) is False

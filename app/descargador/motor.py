@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import threading
@@ -31,7 +32,9 @@ PLANTILLA_PROGRESO = ("download:PROG %(progress._percent_str)s|%(progress._speed
                       "%(progress._eta_str)s|%(info.vcodec)s|%(info.id)s")
 PLANTILLA_PROCESO = "postprocess:POST %(progress.postprocessor)s"
 
-BASURA = re.compile(r"(\.part(-Frag\d+)?|\.ytdl|\.f\d+\.\w+|\.temp\.\w+)$")
+PREFIJO_TEMPORAL = ".negi-temporal-"
+_TEMPORAL_NEGI = re.compile(r"\.negi-temporal-[0-9a-f]{16}")
+VIDA_TEMPORAL = 24 * 3600  # una carpeta temporal más vieja que esto quedó de un cierre inesperado
 
 _candado_actualizar = threading.Lock()
 
@@ -114,8 +117,10 @@ def _opciones_extra(modo: str, subtitulos: str, recorte: tuple[float, float] | N
 
 
 def argumentos(modo: str, carpeta: str, url: str, lista: bool = False, calidad: int | None = None,
-               subtitulos: str = "no", recorte: tuple[float, float] | None = None) -> list[str]:
-    """Argumentos para yt-dlp (sin el ejecutable)."""
+               subtitulos: str = "no", recorte: tuple[float, float] | None = None,
+               temporal: str | None = None) -> list[str]:
+    """Argumentos para yt-dlp (sin el ejecutable). `temporal`: carpeta propia de esta descarga para los archivos
+    a medias y los subtítulos; al terminar o cancelar se borra entera y no hace falta adivinar qué es basura."""
     return [
         *_comunes(),
         *formato(modo, calidad),
@@ -128,6 +133,7 @@ def argumentos(modo: str, carpeta: str, url: str, lista: bool = False, calidad: 
         "--progress-template", PLANTILLA_PROCESO,
         "--print", "after_move:FIN %(filepath)s",
         "-P", carpeta,  # aparte de la plantilla: un "%" en el nombre de la carpeta no la rompe
+        *(["-P", f"temp:{temporal}", "-P", f"subtitle:{temporal}"] if temporal else []),
         "-o", PLANTILLA_NOMBRE,
         "--", url,
     ]
@@ -158,11 +164,20 @@ def leer_linea(linea: str) -> dict | None:
     return None
 
 
-def basura_tras_cancelar(nombres: list[str], antes: set[str], ids: set[str]) -> list[str]:
-    """Archivos a medias que dejó una descarga cancelada. Nunca toca lo que ya existía antes."""
-    marcas = [f"[{i}]" for i in ids if i and i != "NA"]
-    return [n for n in nombres
-            if n not in antes and (BASURA.search(n) or any(m in n for m in marcas))]
+def barrer_temporales_viejas(carpeta: Path) -> None:
+    """Borra las carpetas temporales de Negi que dejó un cierre inesperado. Solo las de nombre exacto, viejas
+    y que no sean enlaces: nunca toca nada que no haya creado Negi."""
+    limite = time.time() - VIDA_TEMPORAL
+    try:
+        candidatas = [c for c in carpeta.iterdir() if _TEMPORAL_NEGI.fullmatch(c.name)]
+    except OSError:
+        return
+    for c in candidatas:
+        try:
+            if c.is_dir() and not c.is_symlink() and not c.is_junction() and c.stat().st_mtime < limite:
+                shutil.rmtree(c, ignore_errors=True)
+        except OSError:
+            pass
 
 
 def _ejecutar(args: list[str], timeout: float) -> subprocess.CompletedProcess:
@@ -229,8 +244,8 @@ class Descarga:
         self.al_evento = al_evento
         self.proceso: subprocess.Popen | None = None
         self.cancelada = False
-        self._antes: set[str] = set()
-        self._ids: set[str] = set()
+        # Carpeta propia (nombre elegido por Negi, nunca por el sitio) para lo que yt-dlp deja a medias.
+        self._temporal = Path(carpeta) / f"{PREFIJO_TEMPORAL}{secrets.token_hex(8)}"
         self._hilo: threading.Thread | None = None
 
     def iniciar(self) -> None:
@@ -249,21 +264,34 @@ class Descarga:
             _matar_arbol(p.pid)
 
     def _limpiar(self) -> None:
-        carpeta = Path(self.carpeta)
+        """Borra solo la carpeta temporal de esta descarga: nunca toca archivos de otros programas."""
         for intento in range(4):
-            try:
-                pendientes = basura_tras_cancelar([p.name for p in carpeta.iterdir()], self._antes, self._ids)
-            except OSError:
-                return  # carpeta borrada o USB quitada: no hay nada que limpiar
-            for nombre in pendientes:
-                try:
-                    (carpeta / nombre).unlink()
-                except OSError:
-                    pass  # ffmpeg aún lo tiene abierto: se reintenta
-            if intento < 3 and any((carpeta / n).exists() for n in pendientes):
-                time.sleep(0.3)
-            else:
+            shutil.rmtree(self._temporal, ignore_errors=True)  # carpeta borrada o USB quitada: no pasa nada
+            if not self._temporal.exists():
                 return
+            if intento < 3:
+                time.sleep(0.3)  # ffmpeg aún tiene algo abierto: se reintenta
+
+    def _recoger_subtitulos(self, archivos: list[str]) -> bool:
+        """Con subtítulos aparte, lleva junto a cada video terminado sus .srt ("<video>.<idioma>.srt"), sin
+        reemplazar uno que ya exista. Devuelve False si alguno no se pudo guardar por otro motivo."""
+        if self.subtitulos != "aparte" or not archivos:
+            return True
+        try:
+            subtitulos = list(self._temporal.glob("*.srt"))
+        except OSError:
+            return True  # la carpeta temporal no existe: no hubo subtítulos
+        todo_bien = True
+        for video in map(Path, archivos):
+            suyo = re.compile(re.escape(video.stem) + r"\.[A-Za-z0-9-]+\.srt")
+            for srt in (s for s in subtitulos if suyo.fullmatch(s.name)):
+                try:
+                    srt.rename(video.parent / srt.name)  # en Windows falla si ya existe: no se pisa nada
+                except FileExistsError:
+                    pass  # ya había uno con ese nombre (la misma descarga otra vez): se queda el que estaba
+                except OSError:
+                    todo_bien = False  # sin permiso, USB quitada, OneDrive bloqueado…
+        return todo_bien
 
     def _es_de_esta_carpeta(self, ruta: str) -> bool:
         """Una línea FIN puede venir fabricada desde el id del video (dato del sitio con saltos de línea):
@@ -291,11 +319,10 @@ class Descarga:
         codigo = -1
         try:
             Path(self.carpeta).mkdir(parents=True, exist_ok=True)
-            if not self._antes:
-                self._antes = {p.name for p in Path(self.carpeta).iterdir()}
+            barrer_temporales_viejas(Path(self.carpeta))
             self.proceso = subprocess.Popen(
                 _comando(argumentos(self.modo, self.carpeta, self.url, self.lista, self.calidad,
-                                    self.subtitulos, self.recorte)),
+                                    self.subtitulos, self.recorte, str(self._temporal))),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 creationflags=SIN_VENTANA, env=_entorno())
             if self.cancelada:  # canceló justo mientras arrancaba
@@ -310,8 +337,7 @@ class Descarga:
                 elif evento["tipo"] == "error":
                     ultimo_error = evento["texto"]
                 else:
-                    if evento["tipo"] == "progreso":
-                        self._ids.add(evento.pop("id"))
+                    evento.pop("id", None)  # el id solo lo usa yt-dlp; la interfaz no lo necesita
                     self.al_evento(evento)
             codigo = self.proceso.wait()
         except (OSError, ValueError) as e:  # ValueError: enlace con caracter nulo u otro argumento inválido
@@ -320,8 +346,11 @@ class Descarga:
 
     def _final(self, archivos: list[str], ultimo_error: str, codigo: int, sin_subtitulos: bool) -> None:
         try:
+            try:
+                sin_subtitulos = not self._recoger_subtitulos(archivos) or sin_subtitulos
+            finally:
+                self._limpiar()  # pase lo que pase, la carpeta temporal no queda huérfana
             if self.cancelada:
-                self._limpiar()
                 self.al_evento({"tipo": "cancelado"})
             elif archivos and (codigo == 0 or self.lista):
                 # En una lista, si falló algún video pero otros se guardaron, se avisa sin tratarlo como error.
