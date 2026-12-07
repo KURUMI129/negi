@@ -46,8 +46,9 @@ Source: "arte\LICENCIA-teto.txt"; DestDir: "{app}\licencias"; DestName: "persona
 Source: "LEEME.txt"; DestDir: "{app}"; DestName: "LÉEME.txt"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#Nombre}"; Filename: "{app}\{#Exe}"; AppUserModelID: "KURUMI129.Negi"
-Name: "{autodesktop}\{#Nombre}"; Filename: "{app}\{#Exe}"; Tasks: escritorio
+; WorkingDir explícito: Negi arranca en su carpeta, no en una que eligió otro programa.
+Name: "{autoprograms}\{#Nombre}"; Filename: "{app}\{#Exe}"; WorkingDir: "{app}"; AppUserModelID: "KURUMI129.Negi"
+Name: "{autodesktop}\{#Nombre}"; Filename: "{app}\{#Exe}"; WorkingDir: "{app}"; Tasks: escritorio
 
 [Run]
 Filename: "{app}\{#Exe}"; Description: "Abrir {#Nombre} ahora"; Flags: nowait postinstall skipifsilent
@@ -62,7 +63,7 @@ Type: files; Name: "{autodesktop}\Descargador de Videos.lnk"
 
 [UninstallRun]
 ; Quita la revisión diaria de actualizaciones (si existe).
-Filename: "schtasks.exe"; Parameters: "/Delete /TN ""Negi\Revisar actualizaciones"" /F"; Flags: runhidden; RunOnceId: "BorrarTareaNegi"
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Negi\Revisar actualizaciones"" /F"; Flags: runhidden; RunOnceId: "BorrarTareaNegi"
 
 [UninstallDelete]
 ; El yt-dlp actualizado vive fuera de {app}; se borra al desinstalar. Los ajustes y los videos NO se tocan.

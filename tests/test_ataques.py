@@ -8,8 +8,10 @@ import threading
 
 import pytest
 
-from descargador import motor
+from descargador import motor, rutas
 from descargador.api import Api
+
+_EXPLORER = rutas.programa_windows("explorer.exe")
 
 
 @pytest.fixture
@@ -478,7 +480,7 @@ def test_ataque_reproducir_no_abre_un_svg_o_m3u_que_eligio_el_sitio(datos, tmp_p
         historial.agregar({"titulo": "c", "archivo": str(f), "miniatura": "", "modo": "max", "calidad": None})
         assert Api().reproducir(str(f)) is True, ext  # no dice "no se encontró": muestra el archivo en su carpeta
     assert abiertos == []
-    assert len(carpetas) == 3 and all(c[:2] == ["explorer", "/select,"] for c in carpetas)
+    assert len(carpetas) == 3 and all(c[:2] == [_EXPLORER, "/select,"] for c in carpetas)
 
 
 def test_ataque_la_clave_de_idioma_del_sitio_no_mete_dos_puntos_en_el_nombre():
@@ -502,7 +504,7 @@ def test_ataque_explorer_recibe_la_ruta_resuelta_no_la_cruda(api, tmp_path, monk
     cruda = str(tmp_path / "zz,x" / ".." / "v.mp4")
     api._recientes.add(cruda)
     api.abrir_carpeta(cruda)
-    assert llamadas == [["explorer", "/select,", str(Path(cruda).resolve())]]
+    assert llamadas == [[_EXPLORER, "/select,", str(Path(cruda).resolve())]]
 
 
 # ---- Tanda 2.3.1: al cancelar solo se borra lo de esta descarga; un .srt previo no se pisa ----
@@ -900,3 +902,109 @@ def test_ataque_otra_negi_con_el_registro_abierto_no_hace_perder_entradas(datos,
         registro.cerrar()
     assert "ultima entrada" in texto
     assert sum(p.stat().st_size for p in archivo.parent.iterdir()) <= (registro.COPIAS + 1) * 2048 * 5
+
+
+# ---- Tanda 2.3.5: los programas de Windows van por ruta completa y ffmpeg solo abre archivos locales ----
+
+def _copia_de_python_como(carpeta, nombre):
+    """Programa falso: una copia de python.exe con el nombre de un programa de Windows."""
+    import shutil
+    falso = carpeta / nombre
+    shutil.copy2(sys.executable, falso)
+    return falso
+
+
+def test_ataque_taskkill_falso_en_la_carpeta_actual_no_se_ejecuta(monkeypatch, tmp_path):
+    # Windows busca un nombre suelto primero junto al .exe y en la carpeta actual: un taskkill.exe dejado ahí
+    # (p. ej. en Descargas) se ejecutaba en vez del de Windows, y la descarga cancelada seguía viva.
+    import subprocess
+    _copia_de_python_como(tmp_path, "taskkill.exe")
+    monkeypatch.chdir(tmp_path)
+    # Una PC común no tiene esta variable (la terminal de desarrollo sí, y escondía el ataque).
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+    victima = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        motor._matar_arbol(victima.pid)
+        assert victima.wait(timeout=15) is not None  # el taskkill de verdad la cerró
+    finally:
+        if victima.poll() is None:
+            victima.kill()
+
+
+def test_ataque_systemroot_falso_no_cambia_el_programa_que_se_ejecuta(monkeypatch, tmp_path):
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setenv("windir", str(tmp_path))
+    for nombre in ("taskkill.exe", "schtasks.exe", "explorer.exe", "powershell.exe"):
+        ruta = rutas.programa_windows(nombre)
+        assert not ruta.lower().startswith(str(tmp_path).lower()), nombre
+        assert Path(ruta).is_file(), ruta
+
+
+def test_schtasks_y_powershell_por_ruta_completa(monkeypatch):
+    import subprocess
+    from descargador import notificador
+    llamadas = []
+    monkeypatch.setattr(subprocess, "run",
+                        lambda a, **k: llamadas.append(a) or subprocess.CompletedProcess(a, 0, b"", b""))
+    notificador.borrar_tarea()
+    notificador.mostrar_notificacion("t", "x")
+    assert [c[0] for c in llamadas] == [rutas.programa_windows("schtasks.exe"),
+                                        rutas.programa_windows("powershell.exe")]
+
+
+def test_ningun_programa_de_windows_se_llama_por_nombre_suelto():
+    import re
+    for archivo in (Path(motor.__file__).parent).glob("*.py"):
+        texto = archivo.read_text(encoding="utf-8")
+        assert not re.search(r'\[\s*"(taskkill|explorer|schtasks|powershell|cmd)(\.exe)?"', texto), archivo.name
+
+
+def test_ffmpeg_de_los_postprocesos_solo_abre_archivos_locales(tmp_path):
+    # yt-dlp pone «ffmpeg_i» delante de cada entrada de ffmpeg al unir, convertir o incrustar.
+    a = motor.argumentos("max", str(tmp_path), "https://www.youtube.com/watch?v=jNQXAC9IVRw")
+    assert a[a.index("--ppa") + 1] == "ffmpeg_i:-protocol_whitelist file"
+
+
+def test_ataque_la_lista_de_protocolos_de_negi_corta_a_ffmpeg_aunque_quiera_salir_a_la_red(tmp_path):
+    # ffmpeg 9 ya rechaza solo las trampas comunes (HLS o ffconcat dentro de un .mkv), así que para probar la lista
+    # se usa un formato que SÍ sale a la red sin ella (concat sin modo seguro): con la lista de Negi ya no.
+    import http.server
+    import subprocess
+    ffmpeg = rutas.herramienta("ffmpeg.exe")
+    if not ffmpeg.is_file():
+        pytest.skip("falta ffmpeg.exe (se baja con empaquetado/binarios.ps1)")
+    a = motor.argumentos("max", str(tmp_path), "https://www.youtube.com/watch?v=jNQXAC9IVRw")
+    exe, _, opciones = a[a.index("--ppa") + 1].partition(":")
+    assert exe == "ffmpeg_i"
+    lista_de_negi = opciones.split()
+    pedidas = []
+
+    class Espia(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            pedidas.append(self.path)
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    servidor = http.server.HTTPServer(("127.0.0.1", 0), Espia)
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    trampa = tmp_path / "v.txt"
+    trampa.write_text(f"ffconcat version 1.0\nfile 'http://127.0.0.1:{servidor.server_address[1]}/b.mp4'\n",
+                      encoding="utf-8")
+
+    def abrir(extra):
+        pedidas.clear()
+        subprocess.run([str(ffmpeg), "-y", "-f", "concat", "-safe", "0", *extra, "-i", f"file:{trampa}",
+                        "-f", "null", "-"], capture_output=True, timeout=30)
+        return list(pedidas)
+
+    try:
+        sin_lista = abrir(["-protocol_whitelist", "file,http,tcp"])
+        con_lista = abrir(lista_de_negi)
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+    assert sin_lista, "control: sin la lista ffmpeg debió pedir la dirección"
+    assert con_lista == []

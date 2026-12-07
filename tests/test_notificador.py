@@ -1,6 +1,6 @@
 import subprocess
 
-from descargador import ajustes, notificador
+from descargador import ajustes, notificador, rutas
 
 
 class _Llamadas:
@@ -20,7 +20,7 @@ def test_registrar_tarea(monkeypatch, tmp_path):
     monkeypatch.setattr(notificador.subprocess, "run", ll)
     assert notificador.registrar_tarea(exe) is True
     a = ll.args[0]
-    assert a[:2] == ["schtasks", "/Create"] and a[a.index("/SC") + 1] == "DAILY"
+    assert a[:2] == [rutas.programa_windows("schtasks.exe"), "/Create"] and a[a.index("/SC") + 1] == "DAILY"
     assert a[a.index("/TN") + 1] == r"Negi\Revisar actualizaciones"
     assert a[a.index("/TR") + 1] == f'"{exe}" --revisar-actualizacion'
 
@@ -39,7 +39,7 @@ def test_borrar_tarea(monkeypatch):
     ll = _Llamadas()
     monkeypatch.setattr(notificador.subprocess, "run", ll)
     assert notificador.borrar_tarea() is True
-    assert ll.args[0] == ["schtasks", "/Delete", "/TN", r"Negi\Revisar actualizaciones", "/F"]
+    assert ll.args[0] == [rutas.programa_windows("schtasks.exe"), "/Delete", "/TN", r"Negi\Revisar actualizaciones", "/F"]
 
 
 def test_ataque_titulo_malicioso_no_entra_al_script(monkeypatch):

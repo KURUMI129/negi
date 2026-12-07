@@ -7,7 +7,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from . import actualizador, ajustes
+from . import actualizador, ajustes, rutas
 
 NOMBRE_TAREA = r"Negi\Revisar actualizaciones"
 AUMID = "KURUMI129.Negi"  # el mismo que lleva el acceso del menú Inicio (instalador)
@@ -40,7 +40,8 @@ def borrar_tarea() -> bool:
 
 def _schtasks(args: list[str]) -> bool:
     try:
-        r = subprocess.run(["schtasks", *args], capture_output=True, creationflags=SIN_VENTANA, timeout=30)
+        r = subprocess.run([rutas.programa_windows("schtasks.exe"), *args], capture_output=True,
+                           creationflags=SIN_VENTANA, timeout=30)
     except subprocess.TimeoutExpired:
         return False  # el programador de tareas no respondió: se informa como no hecho
     return r.returncode == 0
@@ -49,8 +50,8 @@ def _schtasks(args: list[str]) -> bool:
 def mostrar_notificacion(titulo: str, texto: str) -> None:
     env = {**os.environ, "NEGI_TITULO": str(titulo)[:120], "NEGI_TEXTO": str(texto)[:240], "NEGI_AUMID": AUMID}
     try:
-        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                        "-WindowStyle", "Hidden", "-Command", _SCRIPT],
+        subprocess.run([rutas.programa_windows("powershell.exe"), "-NoProfile", "-NonInteractive",
+                        "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", _SCRIPT],
                        capture_output=True, creationflags=SIN_VENTANA, env=env, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         pass  # una notificación que no sale no debe romper nada

@@ -1,0 +1,3 @@
+# Para construir proxy_tools (solo se publica como código fuente) sin bajar nada sin huella.
+# Regenerar:  uv pip compile requisitos-construir.in --generate-hashes --python-version 3.13 --python-platform x86_64-pc-windows-msvc -o requisitos-construir.txt
+setuptools==84.2.1

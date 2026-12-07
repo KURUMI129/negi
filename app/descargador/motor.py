@@ -68,7 +68,11 @@ def _entorno() -> dict:
 
 def _comunes() -> list[str]:
     args = ["--encoding", "utf-8", "--color", "never", "--no-warnings", "--socket-timeout", "15",
-            "--ffmpeg-location", str(rutas.dir_herramientas())]
+            "--ffmpeg-location", str(rutas.dir_herramientas()),
+            # ffmpeg solo une, convierte o incrusta archivos ya bajados: que no abra la red aunque el sitio mande una
+            # lista HLS o ffconcat disfrazada de video. yt-dlp pone «ffmpeg_i» delante de cada entrada de ffmpeg.
+            # https://github.com/yt-dlp/yt-dlp#post-processing-options · https://ffmpeg.org/ffmpeg-protocols.html
+            "--ppa", "ffmpeg_i:-protocol_whitelist file"]
     deno = rutas.herramienta("deno.exe")
     if deno.is_file():
         args += ["--js-runtimes", f"deno:{deno}"]
@@ -84,8 +88,8 @@ def _comando(args: list[str]) -> list[str]:
 def _matar_arbol(pid: int) -> None:
     """yt-dlp.exe abre un proceso hijo (y ffmpeg otro): hay que cerrar todo el árbol."""
     try:
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=SIN_VENTANA,
-                       timeout=LIMITE_SISTEMA)
+        subprocess.run([rutas.programa_windows("taskkill.exe"), "/PID", str(pid), "/T", "/F"],
+                       capture_output=True, creationflags=SIN_VENTANA, timeout=LIMITE_SISTEMA)
     except (subprocess.TimeoutExpired, OSError) as e:
         log.warning("taskkill no pudo cerrar el proceso %s: %s", pid, e)  # la app sigue igual
 

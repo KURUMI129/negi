@@ -300,7 +300,8 @@ class Api:
         try:
             if self._ruta_permitida(archivo) and Path(archivo).exists():
                 # La ruta resuelta (la que se autorizó): explorer parte por comas una cadena cruda sin comillas.
-                subprocess.Popen(["explorer", "/select,", str(Path(archivo).resolve())])
+                explorer = rutas.programa_windows("explorer.exe")
+                subprocess.Popen([explorer, "/select,", str(Path(archivo).resolve())])
             elif Path(self._ajustes["carpeta"]).is_dir():
                 os.startfile(self._ajustes["carpeta"])
             else:
