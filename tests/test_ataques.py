@@ -1008,3 +1008,110 @@ def test_ataque_la_lista_de_protocolos_de_negi_corta_a_ffmpeg_aunque_quiera_sali
         servidor.server_close()
     assert sin_lista, "control: sin la lista ffmpeg debió pedir la dirección"
     assert con_lista == []
+
+
+# ---- 2.3.6: un pip.ini plantado no desvía la compilación ----
+
+def test_ataque_un_pip_ini_plantado_no_desvia_la_compilacion(tmp_path):
+    # --isolated solo ignora las variables PIP_* y el pip.ini del usuario: pip sigue leyendo el global
+    # (C:\ProgramData\pip\pip.ini, donde cualquier usuario del equipo puede crear la carpeta) y el del entorno.
+    # Uno plantado ahí añade un índice ajeno a la instalación de compilar.ps1. Las huellas impiden que cambie un
+    # paquete, pero el índice ajeno ve qué se instala y puede tumbar la compilación. Todo en 127.0.0.1.
+    import http.server
+    import os
+    import re
+    import subprocess
+    from pathlib import Path
+    compilar = (Path(__file__).resolve().parent.parent / "compilar.ps1").read_text(encoding="utf-8-sig")
+    m = re.search(r"\$env:PIP_CONFIG_FILE\s*=\s*'([^']*)'", compilar)
+    entorno_de_compilar = {"PIP_CONFIG_FILE": m.group(1)} if m else {}
+
+    pedidas = {"legitimo": [], "atacante": []}
+
+    def servidor(nombre):
+        class Registro(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                pedidas[nombre].append(self.path)
+                self.send_response(404)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registro)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        return s
+
+    legitimo, atacante = servidor("legitimo"), servidor("atacante")
+    try:
+        venv = tmp_path / "venv"
+        subprocess.run([sys.executable, "-I", "-m", "venv", "--without-pip", "--system-site-packages", str(venv)],
+                       check=True, capture_output=True, timeout=120)
+        py = venv / "Scripts" / "python.exe"
+        if subprocess.run([str(py), "-I", "-c", "import pip"], capture_output=True, timeout=60).returncode:
+            pytest.skip("el Python base no trae pip")
+        # El pip.ini del entorno se lee igual que el global y es el único que la prueba puede plantar sin tocar el
+        # sistema.
+        (venv / "pip.ini").write_text(
+            f"[install]\nextra-index-url = http://127.0.0.1:{atacante.server_address[1]}/simple\n", encoding="utf-8")
+        req = tmp_path / "req.txt"
+        req.write_text("negi-trampa==1.0 --hash=sha256:" + "0" * 64 + "\n", encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PIP_")}
+        env.update(entorno_de_compilar)
+        subprocess.run([str(py), "-I", "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
+                        "--isolated", "--require-hashes", "--no-deps", "--only-binary", ":all:", "--retries", "0",
+                        "--index-url", f"http://127.0.0.1:{legitimo.server_address[1]}/simple", "-r", str(req)],
+                       capture_output=True, timeout=120, env=env)
+    finally:
+        for s in (legitimo, atacante):
+            s.shutdown()
+            s.server_close()
+    assert pedidas["legitimo"], "control: pip debió consultar el índice de la compilación"
+    assert pedidas["atacante"] == [], "un pip.ini plantado desvió la compilación a otro índice"
+
+
+@pytest.mark.parametrize("nombre,lista", [
+    ("lista.mp3", "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{base}/seg.ts\n#EXT-X-ENDLIST\n"),
+    ("lista.webm", '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" '
+                   'mediaPresentationDuration="PT1S"><Period><AdaptationSet mimeType="audio/mp4"><Representation '
+                   'id="a" bandwidth="1"><BaseURL>{base}/a.m4a</BaseURL></Representation></AdaptationSet></Period></MPD>'),
+    ("lista.mp4", "ffconcat version 1.0\nfile '{base}/b.mp4'\n"),
+])
+def test_ataque_ffprobe_no_sigue_una_lista_disfrazada_de_audio(tmp_path, nombre, lista):
+    # yt-dlp pasa el archivo bajado a ffprobe (ExtractAudio, FixupM4a, duración) y, en la 2026.10.26, ffprobe no
+    # recibe ningún --ppa (get_audio_codec y get_metadata_object no llaman a _configuration_args). La defensa es
+    # que ffprobe 9 rechaza solo una lista HLS, DASH o ffconcat con extensión de audio o video: esta prueba
+    # avisa si una versión nueva deja de hacerlo. El control (la misma lista por http) sí llega al servidor.
+    import http.server
+    import subprocess
+    ffprobe = rutas.herramienta("ffprobe.exe")
+    if not ffprobe.is_file():
+        pytest.skip("falta ffprobe.exe (se baja con empaquetado/binarios.ps1)")
+    pedidas = []
+
+    class Espia(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            pedidas.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            if self.path.endswith(".m3u8"):
+                self.wfile.write(lista.format(base=base).encode())
+
+        def log_message(self, *a):
+            pass
+
+    servidor = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Espia)
+    base = f"http://127.0.0.1:{servidor.server_address[1]}"
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    trampa = tmp_path / nombre
+    trampa.write_text(lista.format(base=base), encoding="utf-8")
+    try:
+        if nombre == "lista.mp3":  # control: la misma lista HLS abierta por http sí pide sus segmentos
+            subprocess.run([str(ffprobe), "-show_streams", f"{base}/control.m3u8"], capture_output=True, timeout=30)
+            assert "/seg.ts" in pedidas, "control: ffprobe debió seguir la lista servida por http"
+            pedidas.clear()
+        for opciones in (["-show_streams"], ["-hide_banner", "-show_format", "-show_streams", "-print_format", "json"]):
+            subprocess.run([str(ffprobe), *opciones, f"file:{trampa}"], capture_output=True, timeout=30)
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+    assert pedidas == []

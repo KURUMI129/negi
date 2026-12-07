@@ -26,6 +26,10 @@ Paso 'Entorno de Python con huellas (pywebview, pythonnet, PyInstaller...)'
 # https://pip.pypa.io/en/stable/topics/secure-installs/  (--require-hashes, --no-deps, --only-binary)
 $req = Join-Path $raiz 'empaquetado\requisitos-pc.txt'
 $reqConstruir = Join-Path $raiz 'empaquetado\requisitos-construir.txt'
+# --isolated solo ignora las variables PIP_* y el pip.ini del usuario: el global (C:\ProgramData\pip, donde cualquier
+# usuario puede crear la carpeta) y el del entorno se seguirían leyendo. PIP_CONFIG_FILE igual a os.devnull («nul»,
+# en minúsculas) apaga todos.  https://pip.pypa.io/en/stable/topics/configuration/#environment-variable
+$env:PIP_CONFIG_FILE = 'nul'
 $venv = Join-Path $build 'venv'
 $py = Join-Path $venv 'Scripts\python.exe'
 $marca = Join-Path $venv 'negi-requisitos.sha256'

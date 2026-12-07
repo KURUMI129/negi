@@ -72,6 +72,9 @@ def _comunes() -> list[str]:
             # ffmpeg solo une, convierte o incrusta archivos ya bajados: que no abra la red aunque el sitio mande una
             # lista HLS o ffconcat disfrazada de video. yt-dlp pone «ffmpeg_i» delante de cada entrada de ffmpeg.
             # https://github.com/yt-dlp/yt-dlp#post-processing-options · https://ffmpeg.org/ffmpeg-protocols.html
+            # No hay «--ppa ffprobe:…»: en yt-dlp 2026.10.26 ningún comando de ffprobe lee esos argumentos
+            # (postprocessor/ffmpeg.py, get_audio_codec y get_metadata_object). ffprobe 9 ya rechaza una lista
+            # disfrazada de audio o video; lo vigila test_ataque_ffprobe_no_sigue_una_lista_disfrazada_de_audio.
             "--ppa", "ffmpeg_i:-protocol_whitelist file"]
     deno = rutas.herramienta("deno.exe")
     if deno.is_file():
