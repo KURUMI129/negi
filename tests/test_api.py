@@ -110,3 +110,15 @@ def test_recorte_desde_despues_del_final():
     from descargador.api import _leer_recorte
     recorte, error = _leer_recorte("0:30", "", 19)
     assert recorte is None and "final" in error
+
+
+def test_api_modo_imagen_aceptado_y_calidad_vacia(datos, monkeypatch):
+    # Tanda 72: «Imagen» guarda las fotos tal cual: sin calidad, sin recorte y sin subtítulos.
+    api = Api()
+    recibidas = []
+    monkeypatch.setattr(api._cola, "agregar", lambda url, modo, calidad, *a, **k: recibidas.append((modo, calidad, k)) or "x")
+    assert api.agregar_a_cola("https://www.instagram.com/p/x/", "imagen", "1080", subtitulos="dentro",
+                              desde="0:01", hasta="0:05", duracion=10) == "x"
+    modo, calidad, k = recibidas[0]
+    assert (modo, calidad, k["subtitulos"], k["recorte"]) == ("imagen", None, "no", None)
+    assert api.info()["modo"] == "imagen"

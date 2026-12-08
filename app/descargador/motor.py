@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import rutas
+from . import imagenes, red_imagenes, rutas
 from .errores import limpiar, mensaje_amigable
 
 SIN_VENTANA = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -150,7 +150,8 @@ def _opciones_extra(modo: str, subtitulos: str, recorte: tuple[float, float] | N
 
 def argumentos(modo: str, carpeta: str, url: str, lista: bool = False, calidad: int | None = None,
                subtitulos: str = "no", recorte: tuple[float, float] | None = None,
-               temporal: str | None = None) -> list[str]:
+               temporal: str | None = None, items: str | None = None,
+               plantilla: str = PLANTILLA_NOMBRE) -> list[str]:
     """Argumentos para yt-dlp (sin el ejecutable). `temporal`: carpeta propia de esta descarga para los archivos
     a medias y los subtítulos; al terminar o cancelar se borra entera y no hace falta adivinar qué es basura."""
     return [
@@ -158,7 +159,8 @@ def argumentos(modo: str, carpeta: str, url: str, lista: bool = False, calidad: 
         *formato(modo, calidad),
         *_opciones_extra(modo, subtitulos, recorte),
         # --no-playlist no frena una página con varios videos: sin --playlist-items 1 bajaría todos.
-        *(["--yes-playlist"] if lista else ["--no-playlist", "--playlist-items", "1"]),
+        *(["--yes-playlist", "--playlist-items", items] if items
+          else ["--yes-playlist"] if lista else ["--no-playlist", "--playlist-items", "1"]),
         "--windows-filenames",
         "--newline", "--progress",
         "--progress-template", PLANTILLA_PROGRESO,
@@ -166,7 +168,7 @@ def argumentos(modo: str, carpeta: str, url: str, lista: bool = False, calidad: 
         "--print", "after_move:FIN %(filepath)s",
         "-P", carpeta,  # aparte de la plantilla: un "%" en el nombre de la carpeta no la rompe
         *(["-P", f"temp:{temporal}", "-P", f"subtitle:{temporal}"] if temporal else []),
-        "-o", PLANTILLA_NOMBRE,
+        "-o", plantilla,
         "--", url,
     ]
 
@@ -266,13 +268,19 @@ def vista_previa(url: str) -> dict:
     if not url:
         raise ErrorDescarga("Pega primero el enlace del video.")
     try:
-        r = _ejecutar([*_comunes(), "-J", "--no-playlist", "--flat-playlist", "--", url], timeout=45)
+        # Tanda 72: solo en sitios que publican fotos, una ficha sin video no es un error (las fotos vienen en
+        # «thumbnails»). En los demás sigue el error de siempre, con su mensaje (p. ej. un directo que no empieza).
+        extra = ["--ignore-no-formats-error"] if imagenes.puede_tener_imagenes(url) else []
+        r = _ejecutar([*_comunes(), "-J", *extra, "--no-playlist", "--flat-playlist", "--", url], timeout=45)
     except subprocess.TimeoutExpired:
         raise ErrorDescarga("La conexión tardó demasiado. Inténtalo de nuevo.") from None
     salida = r.stdout.decode("utf-8", "replace")
     if r.returncode != 0 or not salida.strip():
         raise ErrorDescarga(mensaje_amigable(r.stderr.decode("utf-8", "replace") or "error desconocido"))
-    return resumen_info(json.loads(salida))
+    resumen = resumen_info(json.loads(salida))
+    if resumen["tipo"] == "sin_formatos" and imagenes.puede_tener_imagenes(url):
+        raise ErrorDescarga(SIN_NADA)
+    return resumen
 
 
 def _tamano_estimado(info: dict) -> int | None:
@@ -283,10 +291,14 @@ def _tamano_estimado(info: dict) -> int | None:
 
 
 def resumen_info(info: dict) -> dict:
-    es_lista = info.get("_type") == "playlist"
+    publicacion = imagenes.clasificar(info)
+    es_carrusel = publicacion.tipo == "carrusel"
+    es_lista = info.get("_type") == "playlist" and not es_carrusel
     altos = [f.get("height") for f in info.get("formats") or [] if f.get("height") and f.get("vcodec") != "none"]
     miniaturas = info.get("thumbnails") or []
     miniatura = info.get("thumbnail") or (miniaturas[-1].get("url") if miniaturas else "")
+    if publicacion.elementos and not miniatura:
+        miniatura = next((e.imagen for e in publicacion.elementos if e.imagen), "")
     return {
         "titulo": info.get("title") or "Sin título",
         "canal": info.get("channel") or info.get("uploader") or "",
@@ -294,10 +306,19 @@ def resumen_info(info: dict) -> dict:
         "miniatura": miniatura or "",
         "alto_max": max(altos) if altos else None,
         "es_lista": es_lista,
-        "cantidad": len(info.get("entries") or []) if es_lista else 1,
-        "tamano": None if es_lista else _tamano_estimado(info),
+        "cantidad": len(info.get("entries") or []) if es_lista else len(publicacion.elementos) or 1,
+        "tamano": None if es_lista or es_carrusel else _tamano_estimado(info),
+        "tipo": publicacion.tipo,
+        "fotos": publicacion.fotos,
+        "videos": publicacion.videos,
     }
 
+
+SIN_NADA = "Esta publicación no tiene video ni fotos que Negi pueda guardar."
+SIN_FOTOS = "Esta publicación no tiene fotos. Elige Máxima calidad o Compatible para guardar sus videos."
+FALLARON_IMAGENES = "No se pudo guardar ninguna imagen de la publicación. Inténtalo de nuevo."
+PLANTILLA_CARRUSEL = "%(playlist_index)02d [%(id)s].%(ext)s"
+ESPERA_FICHA = 60  # segundos para que yt-dlp describa la publicación
 
 MOTIVOS_PARADA = {
     "disco": "Se detuvo la descarga: el disco se estaba quedando sin espacio (queda menos de 1 GB libre).",
@@ -419,6 +440,14 @@ class Descarga:
             return 0
 
     def _trabajar(self) -> None:
+        if imagenes.puede_tener_imagenes(self.url) and not self.lista and not self.recorte:
+            publicacion = self._pedir_publicacion()
+            if publicacion is not None and publicacion.tipo != "video":
+                self._publicacion(publicacion)
+                return
+            if self.cancelada:
+                self._final([], "", -1, False)
+                return
         archivos, ultimo_error, codigo = self._intento()
         sin_subtitulos = False
         if (not self.cancelada and not self._motivo_parada and not archivos and self.subtitulos != "no"
@@ -428,7 +457,8 @@ class Descarga:
             archivos, ultimo_error, codigo = self._intento()
         self._final(archivos, ultimo_error, codigo, sin_subtitulos)
 
-    def _intento(self) -> tuple[list[str], str, int]:
+    def _intento(self, modo: str | None = None, destino: Path | None = None, items: str | None = None,
+                 plantilla: str = PLANTILLA_NOMBRE) -> tuple[list[str], str, int]:
         archivos: list[str] = []
         ultimo_error = ""
         codigo = -1
@@ -441,8 +471,9 @@ class Descarga:
             if not anotada:
                 return archivos, ultimo_error, codigo
             self.proceso = subprocess.Popen(
-                _comando(argumentos(self.modo, self.carpeta, self.url, self.lista, self.calidad,
-                                    self.subtitulos, self.recorte, str(self._temporal))),
+                _comando(argumentos(modo or self.modo, str(destino or self.carpeta), self.url, self.lista,
+                                    self.calidad, self.subtitulos, self.recorte, str(self._temporal),
+                                    items=items, plantilla=plantilla)),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 creationflags=SIN_VENTANA, env=_entorno())
             if self.cancelada:  # canceló justo mientras arrancaba
@@ -470,6 +501,129 @@ class Descarga:
             if anotada:
                 _soltar_uso()
         return archivos, ultimo_error, codigo
+
+    # --- tanda 72: fotos, carruseles y fotos con música -------------------------------
+    def _pedir_publicacion(self) -> imagenes.Publicacion | None:
+        """Ficha de la publicación (hasta 50 elementos). None si yt-dlp no la dio: entonces se descarga como
+        siempre y es yt-dlp quien explica el error."""
+        args = [*_comunes(), "-J", "--ignore-no-formats-error", "--yes-playlist", "--playlist-items",
+                f"1:{imagenes.MAX_ELEMENTOS}", "--", self.url]
+        if not _anotar_uso(lambda: self.cancelada):
+            return None
+        try:
+            self.proceso = subprocess.Popen(_comando(args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                            stdin=subprocess.DEVNULL, creationflags=SIN_VENTANA, env=_entorno())
+            if self.cancelada:  # canceló justo mientras arrancaba
+                self.cancelar()
+            try:
+                salida, _ = self.proceso.communicate(timeout=ESPERA_FICHA)
+            except subprocess.TimeoutExpired:
+                self._detener(self.proceso)
+                self.proceso.communicate()
+                return None
+            if self.proceso.returncode != 0 or self.cancelada:
+                return None
+            ficha = json.loads(salida.decode("utf-8", "replace"))
+            return imagenes.clasificar(ficha) if isinstance(ficha, dict) else None
+        except (OSError, ValueError) as e:  # ValueError: JSON roto o enlace con caracter nulo
+            log.warning("No se pudo leer la ficha de la publicación: %s", e)
+            return None
+        finally:
+            _soltar_uso()
+
+    def _publicacion(self, pub: imagenes.Publicacion) -> None:
+        if pub.tipo == "sin_formatos":
+            self._final_publicacion([], 0, 0, 0, SIN_NADA)
+            return
+        audio = self.modo in ("imagen", "mp3")
+        fotos = [e for e in pub.elementos if e.tipo != "video" and self.modo != "mp3"]
+        con_yt = [e for e in pub.elementos
+                  if (e.tipo == "video" and self.modo != "imagen") or (e.tipo == "fotos_musica" and audio)]
+        if not fotos and not con_yt:
+            self._final_publicacion([], 0, 0, 0, SIN_FOTOS)
+            return
+        varios = len(pub.elementos) >= 2
+        destino = Path(self.carpeta)
+        if varios:
+            destino = imagenes.destino_libre(destino, imagenes.nombre_seguro(pub.titulo, pub.id))
+        guardadas: list[str] = []
+        archivos: list[str] = []
+        fallidas, codigo, error = 0, 0, ""
+        try:
+            guardadas, fallidas = self._bajar_imagenes(pub, fotos, destino, varios)
+            archivos = list(guardadas)
+            if con_yt and not self.cancelada and not self._motivo_parada:
+                items = ",".join(str(e.indice) for e in con_yt) if varios else None
+                destino.mkdir(parents=True, exist_ok=True)
+                hechos, error, codigo = self._intento("mp3" if audio else self.modo, destino, items,
+                                                     PLANTILLA_CARRUSEL if varios else PLANTILLA_NOMBRE)
+                archivos += hechos
+                if codigo != 0:
+                    fallidas += max(1, len(con_yt) - len(hechos))
+        finally:
+            if varios:
+                try:
+                    destino.rmdir()  # solo si quedó vacía (cancelada o nada guardado): rmdir no borra contenido
+                except OSError:
+                    pass
+        self._final_publicacion(archivos, len(guardadas), fallidas, codigo, error)
+
+    def _bajar_imagenes(self, pub: imagenes.Publicacion, fotos: list, destino: Path,
+                        varios: bool) -> tuple[list[str], int]:
+        guardadas: list[str] = []
+        fallidas = 0
+        for n, e in enumerate(fotos, start=1):
+            if self.cancelada or self._motivo_parada:
+                break
+            medir = destino if destino.exists() else Path(self.carpeta)
+            if _espacio_libre(str(medir)) < MARGEN_DISCO + red_imagenes.MAX_IMAGEN:
+                self._motivo_parada = "disco"
+                break
+            parte = self._temporal / f"imagen-{n}.part"
+            try:
+                self._temporal.mkdir(parents=True, exist_ok=True)
+                ext = red_imagenes.bajar(e.imagen, e.cabeceras, parte, parar=lambda: self.cancelada)
+                nombre = (imagenes.nombre_seguro(f"{e.indice:02d}", e.id, ext) if varios
+                          else imagenes.nombre_seguro(pub.titulo, pub.id or e.id, ext))
+                destino.mkdir(parents=True, exist_ok=True)
+                guardadas.append(str(self._mover_sin_pisar(parte, destino, nombre)))
+            except (imagenes.ImagenRechazada, OSError) as err:
+                if not self.cancelada:
+                    fallidas += 1
+                    log.warning("Una imagen de la publicación no se guardó: %s", err)
+                continue
+            self.al_evento({"tipo": "progreso", "pct": round(n / len(fotos) * 100, 1), "vel": "", "eta": "",
+                            "parte": "imagen"})
+        return guardadas, fallidas
+
+    @staticmethod
+    def _mover_sin_pisar(origen: Path, carpeta: Path, nombre: str) -> Path:
+        for _ in range(20):  # otro programa puede crear el mismo nombre entre la consulta y el movimiento
+            final = imagenes.destino_libre(carpeta, nombre)
+            try:
+                origen.rename(final)  # en Windows falla si ya existe: nunca pisa
+                return final
+            except FileExistsError:
+                continue
+        raise OSError("No se encontró un nombre libre para la imagen")
+
+    def _final_publicacion(self, archivos: list[str], fotos: int, fallidas: int, codigo: int, error: str) -> None:
+        try:
+            self._limpiar()
+            if self.cancelada:
+                self.al_evento({"tipo": "cancelado"})
+            elif not archivos:
+                texto = (MOTIVOS_PARADA.get(self._motivo_parada or "")
+                         or (error if error in (SIN_NADA, SIN_FOTOS) else None)
+                         or (mensaje_amigable(error) if error else None)
+                         or (FALLARON_IMAGENES if fallidas else SIN_NADA))
+                self.al_evento({"tipo": "error", "texto": texto})
+            else:
+                self.al_evento({"tipo": "listo", "archivo": archivos[-1], "cantidad": len(archivos),
+                                "incompleta": fallidas > 0 or codigo != 0 or bool(self._motivo_parada),
+                                "sin_subtitulos": False, "fotos": fotos, "videos": len(archivos) - fotos})
+        except Exception as e:  # noqa: BLE001 - la interfaz siempre debe recibir un final
+            self.al_evento({"tipo": "error", "texto": mensaje_amigable(str(e))})
 
     def _final(self, archivos: list[str], ultimo_error: str, codigo: int, sin_subtitulos: bool) -> None:
         try:

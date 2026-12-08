@@ -1,0 +1,292 @@
+"""Tanda 72: la descarga de fotos, carruseles y fotos con música (motor + cola), con un yt-dlp falso.
+
+El yt-dlp falso es un script de Python: con -J imprime la ficha de NEGI_FICHA; si no, crea un archivo por cada
+elemento pedido y lo anuncia con «FIN ruta». Cada llamada queda anotada en NEGI_LLAMADAS.
+"""
+
+import json
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from descargador import motor, red_imagenes
+from descargador.imagenes import ImagenRechazada
+
+FICHAS = Path(__file__).parent / "fichas"
+IG = "https://www.instagram.com/p/CARR1/"
+
+FALSO = r"""
+import json, os, sys
+a = sys.argv[1:]
+with open(os.environ["NEGI_LLAMADAS"], "a", encoding="utf-8") as f:
+    f.write(json.dumps(a) + "\n")
+if "-J" in a:
+    print(open(os.environ["NEGI_FICHA"], encoding="utf-8").read())
+    sys.exit(int(os.environ.get("NEGI_J_CODIGO", "0")))
+carpeta = a[a.index("-P") + 1]
+ext = "mp3" if "-x" in a else "mp4"
+if "--playlist-items" in a and "--yes-playlist" in a:
+    for i in a[a.index("--playlist-items") + 1].split(","):
+        ruta = os.path.join(carpeta, f"{int(i):02d} [v{i}].{ext}")
+        open(ruta, "wb").write(b"x")
+        print("FIN " + ruta)
+else:
+    ruta = os.path.join(carpeta, f"Titulo [id].{ext}")
+    open(ruta, "wb").write(b"x")
+    print("FIN " + ruta)
+"""
+
+
+@pytest.fixture
+def entorno(monkeypatch, tmp_path):
+    llamadas = tmp_path / "llamadas.txt"
+    llamadas.touch()
+    monkeypatch.setenv("NEGI_LLAMADAS", str(llamadas))
+    monkeypatch.setattr(motor, "_comando", lambda args: [sys.executable, "-c", FALSO, *args])
+    bajadas: list[str] = []
+
+    def bajar_falso(url, cabeceras, destino, **kw):
+        if kw.get("parar", lambda: False)():
+            raise ImagenRechazada("Cancelada")
+        if "falla" in url:
+            raise ImagenRechazada("no es imagen")
+        bajadas.append(url)
+        Path(destino).write_bytes(b"\xff\xd8\xff")
+        return "jpg"
+
+    monkeypatch.setattr(red_imagenes, "bajar", bajar_falso)
+    carpeta = tmp_path / "Descargas"
+    carpeta.mkdir()
+
+    class E:
+        pass
+
+    e = E()
+    e.carpeta, e.bajadas = carpeta, bajadas
+
+    def usar_ficha(nombre=None, datos=None):
+        ruta = tmp_path / "ficha.json"
+        ruta.write_text(json.dumps(datos) if datos is not None else (FICHAS / nombre).read_text(encoding="utf-8"),
+                        encoding="utf-8")
+        monkeypatch.setenv("NEGI_FICHA", str(ruta))
+
+    def llamadas_hechas():
+        return [json.loads(x) for x in llamadas.read_text(encoding="utf-8").splitlines()]
+
+    def descargar(url, modo, timeout=20, **kw):
+        eventos, fin = [], threading.Event()
+
+        def al(ev):
+            eventos.append(ev)
+            if ev["tipo"] in ("listo", "error", "cancelado"):
+                fin.set()
+
+        d = motor.Descarga(url, modo, str(carpeta), al, **kw)
+        e.descarga = d
+        d.iniciar()
+        assert fin.wait(timeout)
+        return eventos
+
+    e.usar_ficha, e.llamadas, e.descargar = usar_ficha, llamadas_hechas, descargar
+    return e
+
+
+def test_video_normal_no_pide_ficha(entorno):
+    entorno.usar_ficha("youtube_video.json")
+    eventos = entorno.descargar("https://www.youtube.com/watch?v=KwniaGoYz8E", "mp4")
+    assert eventos[-1]["tipo"] == "listo"
+    assert not any("-J" in a for a in entorno.llamadas())
+    assert entorno.bajadas == []
+
+
+def test_ficha_de_video_sigue_camino_de_hoy(entorno):
+    tiktok_video = {"id": "1", "title": "baile", "extractor_key": "TikTok",
+                    "formats": [{"format_id": "h264", "vcodec": "h264", "acodec": "aac"}]}
+    entorno.usar_ficha(datos=tiktok_video)
+    eventos = entorno.descargar("https://www.tiktok.com/@a/video/1", "mp4")
+    assert eventos[-1]["tipo"] == "listo"
+    descarga = [a for a in entorno.llamadas() if "-J" not in a][0]
+    assert "--no-playlist" in descarga and "%(title).150B [%(id)s].%(ext)s" in descarga
+
+
+def test_si_la_ficha_falla_se_intenta_como_siempre(entorno, monkeypatch):
+    entorno.usar_ficha(datos={"roto": True})
+    monkeypatch.setenv("NEGI_J_CODIGO", "1")
+    eventos = entorno.descargar("https://www.instagram.com/reel/x/", "mp4")
+    assert eventos[-1]["tipo"] == "listo"  # el yt-dlp falso baja igual: Negi no se rindió por la ficha
+
+
+def test_foto_sola_guarda_jpg_en_carpeta(entorno):
+    entorno.usar_ficha("ig_foto.json")
+    eventos = entorno.descargar("https://www.instagram.com/p/FOTO1/", "imagen")
+    listo = eventos[-1]
+    assert listo["tipo"] == "listo"
+    assert Path(listo["archivo"]) == entorno.carpeta / "Post by teto_fan [FOTO1].jpg"
+    assert Path(listo["archivo"]).read_bytes() == b"\xff\xd8\xff"
+    assert (listo["fotos"], listo["videos"], listo["incompleta"]) == (1, 0, False)
+    assert entorno.bajadas == ["https://scontent.cdninstagram.com/FOTO1_1080.jpg"]
+    assert [a for a in entorno.llamadas() if "-J" not in a] == []  # sin video: yt-dlp solo dio la ficha
+
+
+def test_la_ficha_se_pide_acotada_y_sin_config(entorno):
+    entorno.usar_ficha("ig_foto.json")
+    entorno.descargar("https://www.instagram.com/p/FOTO1/", "imagen")
+    ficha = [a for a in entorno.llamadas() if "-J" in a][0]
+    assert "--ignore-no-formats-error" in ficha
+    assert ficha[ficha.index("--playlist-items") + 1] == "1:50"
+    assert ficha[-2:] == ["--", "https://www.instagram.com/p/FOTO1/"]
+
+
+def test_foto_no_pisa_la_que_ya_existe(entorno):
+    entorno.usar_ficha("ig_foto.json")
+    (entorno.carpeta / "Post by teto_fan [FOTO1].jpg").write_bytes(b"vieja")
+    listo = entorno.descargar("https://www.instagram.com/p/FOTO1/", "imagen")[-1]
+    assert Path(listo["archivo"]).name == "Post by teto_fan [FOTO1] (2).jpg"
+    assert (entorno.carpeta / "Post by teto_fan [FOTO1].jpg").read_bytes() == b"vieja"
+
+
+def test_carrusel_crea_subcarpeta_y_numera(entorno):
+    entorno.usar_ficha("ig_carrusel_mixto.json")
+    listo = entorno.descargar(IG, "imagen")[-1]
+    sub = entorno.carpeta / "Post by teto_fan [CARR1]"
+    assert sorted(p.name for p in sub.iterdir()) == ["01 [E1].jpg", "03 [E3].jpg"]
+    assert Path(listo["archivo"]).parent == sub
+    assert (listo["fotos"], listo["videos"], listo["cantidad"]) == (2, 0, 2)
+    assert [a for a in entorno.llamadas() if "-J" not in a] == []  # modo Imagen: el video no se baja
+
+
+def test_carrusel_mixto_modo_mp4_baja_fotos_y_videos(entorno):
+    entorno.usar_ficha("ig_carrusel_mixto.json")
+    listo = entorno.descargar(IG, "mp4")[-1]
+    sub = entorno.carpeta / "Post by teto_fan [CARR1]"
+    assert sorted(p.name for p in sub.iterdir()) == ["01 [E1].jpg", "02 [v2].mp4", "03 [E3].jpg"]
+    video = [a for a in entorno.llamadas() if "-J" not in a][0]
+    assert video[video.index("--playlist-items") + 1] == "2"
+    assert video[video.index("-P") + 1] == str(sub)
+    assert "--ignore-config" not in video  # lo pone _comando (aquí sustituido); ver test_motor
+    assert (listo["fotos"], listo["videos"], listo["incompleta"]) == (2, 1, False)
+
+
+def test_carrusel_solo_de_videos_en_subcarpeta(entorno):
+    entorno.usar_ficha("ig_carrusel_videos.json")
+    listo = entorno.descargar(IG, "max")[-1]
+    sub = entorno.carpeta / "Post by instagram [BQ0eAlwhDrw]"
+    assert len(list(sub.iterdir())) == 3 and listo["videos"] == 3
+
+
+def test_carrusel_solo_videos_en_modo_imagen_es_error(entorno):
+    entorno.usar_ficha("ig_carrusel_videos.json")
+    ultimo = entorno.descargar(IG, "imagen")[-1]
+    assert ultimo["tipo"] == "error" and "foto" in ultimo["texto"].lower()
+    assert not (entorno.carpeta / "Post by instagram [BQ0eAlwhDrw]").exists()
+
+
+def test_fotos_musica_modo_imagen_guarda_portada_y_mp3(entorno):
+    entorno.usar_ficha("tiktok_fotos.json")
+    listo = entorno.descargar("https://www.tiktok.com/@a/photo/7253412088251534594", "imagen")[-1]
+    nombres = sorted(p.name for p in entorno.carpeta.iterdir() if not p.name.startswith(".negi"))
+    assert nombres == ["Titulo [id].mp3", "fotitos [7253412088251534594].jpg"]
+    musica = [a for a in entorno.llamadas() if "-J" not in a][0]
+    assert "-x" in musica and "--no-playlist" in musica
+    assert listo["tipo"] == "listo" and listo["cantidad"] == 2
+
+
+def test_modo_mp3_no_baja_imagenes(entorno):
+    entorno.usar_ficha("tiktok_fotos.json")
+    listo = entorno.descargar("https://www.tiktok.com/@a/photo/7253412088251534594", "mp3")[-1]
+    assert entorno.bajadas == []
+    assert Path(listo["archivo"]).suffix == ".mp3"
+
+
+def test_una_imagen_falla_listo_incompleta(entorno):
+    ficha = json.loads((FICHAS / "ig_carrusel_mixto.json").read_text(encoding="utf-8"))
+    ficha["entries"][0]["thumbnails"][0]["url"] = "https://scontent.cdninstagram.com/falla.jpg"
+    entorno.usar_ficha(datos=ficha)
+    listo = entorno.descargar(IG, "imagen")[-1]
+    assert listo["tipo"] == "listo" and listo["incompleta"] is True and listo["fotos"] == 1
+
+
+def test_todas_fallan_es_error(entorno):
+    ficha = json.loads((FICHAS / "ig_foto.json").read_text(encoding="utf-8"))
+    for t in ficha["thumbnails"]:
+        t["url"] = t["url"].replace("FOTO1", "falla")
+    entorno.usar_ficha(datos=ficha)
+    ultimo = entorno.descargar("https://www.instagram.com/p/FOTO1/", "imagen")[-1]
+    assert ultimo["tipo"] == "error"
+    assert [p for p in entorno.carpeta.iterdir() if not p.name.startswith(".negi")] == []
+
+
+def test_cancelar_carrusel_limpia(entorno, monkeypatch):
+    entorno.usar_ficha("ig_carrusel_mixto.json")
+    original = red_imagenes.bajar
+
+    def cancela_en_la_segunda(url, cabeceras, destino, **kw):
+        if "E3" in url:
+            entorno.descarga.cancelar()
+        return original(url, cabeceras, destino, **kw)
+
+    monkeypatch.setattr(red_imagenes, "bajar", cancela_en_la_segunda)
+    ultimo = entorno.descargar(IG, "imagen")[-1]
+    assert ultimo["tipo"] == "cancelado"
+    assert [p.name for p in entorno.carpeta.iterdir()] == ["Post by teto_fan [CARR1]"]
+    assert [p.name for p in (entorno.carpeta / "Post by teto_fan [CARR1]").iterdir()] == ["01 [E1].jpg"]
+
+
+def test_cancelar_sin_nada_guardado_no_deja_subcarpeta(entorno, monkeypatch):
+    entorno.usar_ficha("ig_carrusel_mixto.json")
+
+    def cancela(url, cabeceras, destino, **kw):
+        entorno.descarga.cancelar()
+        raise ImagenRechazada("Cancelada")
+
+    monkeypatch.setattr(red_imagenes, "bajar", cancela)
+    assert entorno.descargar(IG, "imagen")[-1]["tipo"] == "cancelado"
+    assert list(entorno.carpeta.iterdir()) == []
+
+
+def test_imagenes_respetan_margen_disco(entorno, monkeypatch):
+    entorno.usar_ficha("ig_carrusel_mixto.json")
+    monkeypatch.setattr(motor, "_espacio_libre", lambda carpeta: motor.MARGEN_DISCO)
+    ultimo = entorno.descargar(IG, "imagen")[-1]
+    assert ultimo["tipo"] == "error" and ultimo["texto"] == motor.MOTIVOS_PARADA["disco"]
+    assert entorno.bajadas == []
+
+
+def test_progreso_de_imagenes(entorno):
+    entorno.usar_ficha("ig_carrusel_mixto.json")
+    eventos = entorno.descargar(IG, "imagen")
+    progresos = [e["pct"] for e in eventos if e["tipo"] == "progreso"]
+    assert progresos == [50.0, 100.0]
+
+
+def test_vista_previa_resume_tipo_fotos_videos():
+    ficha = json.loads((FICHAS / "ig_carrusel_mixto.json").read_text(encoding="utf-8"))
+    r = motor.resumen_info(ficha)
+    assert (r["tipo"], r["fotos"], r["videos"], r["es_lista"], r["cantidad"]) == ("carrusel", 2, 1, False, 3)
+    assert r["miniatura"] == "https://scontent.cdninstagram.com/E1_1080.jpg"
+    assert motor.resumen_info(json.loads((FICHAS / "youtube_video.json").read_text(encoding="utf-8")))["tipo"] == "video"
+
+
+def test_vista_previa_solo_ignora_formatos_en_sitios_de_imagen(monkeypatch):
+    pedidas = []
+
+    def ejecutar(args, timeout):
+        pedidas.append(args)
+        return motor.subprocess.CompletedProcess(args, 0, (FICHAS / "ig_foto.json").read_bytes(), b"")
+
+    monkeypatch.setattr(motor, "_ejecutar", ejecutar)
+    assert motor.vista_previa("https://www.instagram.com/p/FOTO1/")["tipo"] == "imagen"
+    monkeypatch.setattr(motor, "_ejecutar", lambda a, timeout: pedidas.append(a) or motor.subprocess.CompletedProcess(
+        a, 0, (FICHAS / "youtube_video.json").read_bytes(), b""))
+    motor.vista_previa("https://www.youtube.com/watch?v=KwniaGoYz8E")
+    assert "--ignore-no-formats-error" in pedidas[0]
+    assert "--ignore-no-formats-error" not in pedidas[1]
+
+
+def test_vista_previa_sitio_de_imagen_sin_nada_que_guardar(monkeypatch):
+    vacia = json.dumps({"id": "x", "title": "t", "extractor_key": "Instagram", "formats": []}).encode()
+    monkeypatch.setattr(motor, "_ejecutar", lambda a, timeout: motor.subprocess.CompletedProcess(a, 0, vacia, b""))
+    with pytest.raises(motor.ErrorDescarga):
+        motor.vista_previa("https://www.instagram.com/p/x/")

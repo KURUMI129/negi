@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import rutas
 
-MODOS = ("max", "mp4", "mp3")
+MODOS = ("max", "mp4", "mp3", "imagen")  # "imagen": fotos y carruseles (tanda 72)
 # "" = la máxima disponible. Video: alto en píxeles. Audio MP3: kbps.
 CALIDADES = ("", "2160", "1440", "1080", "720", "480", "320", "192", "128")
 TEMAS = ("miku-teto", "clasico")  # el primero es el de fábrica

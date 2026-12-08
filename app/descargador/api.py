@@ -216,6 +216,8 @@ class Api:
             return None
         if subtitulos not in SUBTITULOS:
             return None
+        if modo == "imagen":  # las fotos se guardan tal cual: sin calidad, recorte ni subtítulos
+            calidad, subtitulos, desde, hasta = "", "no", "", ""
         recorte, error = _leer_recorte(desde, hasta, duracion)
         if error:
             return None
