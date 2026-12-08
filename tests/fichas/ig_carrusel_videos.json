@@ -1,0 +1,131 @@
+{
+ "_type": "playlist",
+ "id": "BQ0eAlwhDrw",
+ "title": "Post by instagram",
+ "extractor_key": "Instagram",
+ "entries": [
+  {
+   "id": "BQ0dSaohpPW",
+   "title": "Video by instagram",
+   "extractor_key": "Instagram",
+   "formats": [
+    {
+     "format_id": "0",
+     "vcodec": null,
+     "acodec": "none",
+     "url": "https://example.invalid/v.mp4"
+    },
+    {
+     "format_id": "1",
+     "vcodec": null,
+     "acodec": "none",
+     "url": "https://example.invalid/v.mp4"
+    }
+   ],
+   "thumbnails": [
+    {
+     "url": "https://scontent.cdninstagram.com/BQ0dSaohpPW_720.jpg",
+     "width": 720,
+     "height": 720
+    },
+    {
+     "url": "https://scontent.cdninstagram.com/BQ0dSaohpPW_720.jpg",
+     "width": 720,
+     "height": 720
+    },
+    {
+     "url": "https://scontent.cdninstagram.com/BQ0dSaohpPW_720.jpg",
+     "width": 720,
+     "height": 720
+    }
+   ],
+   "http_headers": {
+    "User-Agent": "Mozilla/5.0",
+    "Referer": "https://www.instagram.com/",
+    "Cookie": "secreto=1"
+   }
+  },
+  {
+   "id": "BQ0dTpOhuHT",
+   "title": "Video by instagram",
+   "extractor_key": "Instagram",
+   "formats": [
+    {
+     "format_id": "0",
+     "vcodec": null,
+     "acodec": "none",
+     "url": "https://example.invalid/v.mp4"
+    },
+    {
+     "format_id": "1",
+     "vcodec": null,
+     "acodec": "none",
+     "url": "https://example.invalid/v.mp4"
+    }
+   ],
+   "thumbnails": [
+    {
+     "url": "https://scontent.cdninstagram.com/BQ0dTpOhuHT_720.jpg",
+     "width": 720,
+     "height": 720
+    },
+    {
+     "url": "https://scontent.cdninstagram.com/BQ0dTpOhuHT_720.jpg",
+     "width": 720,
+     "height": 720
+    },
+    {
+     "url": "https://scontent.cdninstagram.com/BQ0dTpOhuHT_720.jpg",
+     "width": 720,
+     "height": 720
+    }
+   ],
+   "http_headers": {
+    "User-Agent": "Mozilla/5.0",
+    "Referer": "https://www.instagram.com/",
+    "Cookie": "secreto=1"
+   }
+  },
+  {
+   "id": "BQ0dT7RBFeF",
+   "title": "Video by instagram",
+   "extractor_key": "Instagram",
+   "formats": [
+    {
+     "format_id": "0",
+     "vcodec": null,
+     "acodec": "none",
+     "url": "https://example.invalid/v.mp4"
+    },
+    {
+     "format_id": "1",
+     "vcodec": null,
+     "acodec": "none",
+     "url": "https://example.invalid/v.mp4"
+    }
+   ],
+   "thumbnails": [
+    {
+     "url": "https://scontent.cdninstagram.com/BQ0dT7RBFeF_720.jpg",
+     "width": 720,
+     "height": 720
+    },
+    {
+     "url": "https://scontent.cdninstagram.com/BQ0dT7RBFeF_720.jpg",
+     "width": 720,
+     "height": 720
+    },
+    {
+     "url": "https://scontent.cdninstagram.com/BQ0dT7RBFeF_720.jpg",
+     "width": 720,
+     "height": 720
+    }
+   ],
+   "http_headers": {
+    "User-Agent": "Mozilla/5.0",
+    "Referer": "https://www.instagram.com/",
+    "Cookie": "secreto=1"
+   }
+  }
+ ]
+}

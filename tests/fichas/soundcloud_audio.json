@@ -1,0 +1,19 @@
+{
+ "id": "sc1",
+ "title": "Pista",
+ "extractor_key": "Soundcloud",
+ "formats": [
+  {
+   "format_id": "mp3",
+   "vcodec": "none",
+   "acodec": "mp3"
+  }
+ ],
+ "thumbnails": [
+  {
+   "url": "https://i1.sndcdn.com/artworks-x-t500x500.jpg",
+   "width": 500,
+   "height": 500
+  }
+ ]
+}

@@ -1,0 +1,36 @@
+{
+ "id": "FOTO1",
+ "title": "Post by teto_fan",
+ "channel": "teto_fan",
+ "extractor_key": "Instagram",
+ "formats": [],
+ "thumbnails": [
+  {
+   "url": "https://scontent.cdninstagram.com/FOTO1_320.jpg",
+   "width": 320,
+   "height": 320
+  },
+  {
+   "url": "https://scontent.cdninstagram.com/FOTO1_1080.jpg",
+   "width": 1080,
+   "height": 1350
+  },
+  {
+   "url": "https://scontent.cdninstagram.com/FOTO1_640.jpg",
+   "width": 640,
+   "height": 800
+  },
+  {
+   "url": "http://inseguro.example/x.jpg",
+   "width": 5000,
+   "height": 5000
+  }
+ ],
+ "http_headers": {
+  "User-Agent": "Mozilla/5.0",
+  "Referer": "https://www.instagram.com/",
+  "Accept": "*/*",
+  "Cookie": "sessionid=secreto",
+  "Authorization": "Bearer x"
+ }
+}

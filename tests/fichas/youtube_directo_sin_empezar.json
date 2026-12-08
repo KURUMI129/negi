@@ -1,0 +1,13 @@
+{
+ "id": "live1",
+ "title": "Directo",
+ "extractor_key": "Youtube",
+ "formats": [],
+ "thumbnails": [
+  {
+   "url": "https://i.ytimg.com/vi/live1/maxresdefault.jpg",
+   "width": 1280,
+   "height": 720
+  }
+ ]
+}

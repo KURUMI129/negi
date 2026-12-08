@@ -1,0 +1,78 @@
+{
+ "_type": "playlist",
+ "id": "CARR1",
+ "title": "Post by teto_fan",
+ "extractor_key": "Instagram",
+ "entries": [
+  {
+   "id": "E1",
+   "title": "Video by teto_fan",
+   "formats": [],
+   "thumbnails": [
+    {
+     "url": "https://scontent.cdninstagram.com/E1_1080.jpg",
+     "width": 1080,
+     "height": 1080
+    }
+   ],
+   "http_headers": {
+    "User-Agent": "Mozilla/5.0",
+    "Referer": "https://www.instagram.com/",
+    "Accept": "*/*",
+    "Cookie": "sessionid=secreto",
+    "Authorization": "Bearer x"
+   }
+  },
+  {
+   "id": "E2",
+   "title": "Video by teto_fan",
+   "formats": [
+    {
+     "format_id": "dash-v",
+     "vcodec": null,
+     "acodec": "none",
+     "url": "https://example.invalid/v.mp4"
+    },
+    {
+     "format_id": "dash-a",
+     "vcodec": "none",
+     "acodec": "mp4a",
+     "url": "https://example.invalid/a.m4a"
+    }
+   ],
+   "thumbnails": [
+    {
+     "url": "https://scontent.cdninstagram.com/E2_720.jpg",
+     "width": 720,
+     "height": 720
+    }
+   ],
+   "http_headers": {
+    "User-Agent": "Mozilla/5.0",
+    "Referer": "https://www.instagram.com/",
+    "Accept": "*/*",
+    "Cookie": "sessionid=secreto",
+    "Authorization": "Bearer x"
+   }
+  },
+  {
+   "id": "E3",
+   "title": "Video by teto_fan",
+   "formats": [],
+   "thumbnails": [
+    {
+     "url": "https://scontent.cdninstagram.com/E3_1080.jpg",
+     "width": 1080,
+     "height": 1350
+    }
+   ],
+   "http_headers": {
+    "User-Agent": "Mozilla/5.0",
+    "Referer": "https://www.instagram.com/",
+    "Accept": "*/*",
+    "Cookie": "sessionid=secreto",
+    "Authorization": "Bearer x"
+   }
+  }
+ ]
+}

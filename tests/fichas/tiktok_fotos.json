@@ -1,0 +1,24 @@
+{
+ "id": "7253412088251534594",
+ "title": "fotitos",
+ "extractor_key": "TikTok",
+ "formats": [
+  {
+   "format_id": "audio",
+   "vcodec": "none",
+   "acodec": "mp3",
+   "url": "https://example.invalid/a.mp3"
+  }
+ ],
+ "thumbnails": [
+  {
+   "url": "https://p16-sign.tiktokcdn.com/portada.jpeg",
+   "width": 1080,
+   "height": 1920
+  }
+ ],
+ "http_headers": {
+  "User-Agent": "Mozilla/5.0",
+  "Referer": "https://www.tiktok.com/"
+ }
+}

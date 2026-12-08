@@ -1,0 +1,20 @@
+{
+ "_type": "playlist",
+ "id": "PL1",
+ "title": "Lista",
+ "extractor_key": "YoutubeTab",
+ "entries": [
+  {
+   "_type": "url",
+   "url": "https://www.youtube.com/watch?v=a",
+   "id": "a",
+   "ie_key": "Youtube"
+  },
+  {
+   "_type": "url",
+   "url": "https://www.youtube.com/watch?v=b",
+   "id": "b",
+   "ie_key": "Youtube"
+  }
+ ]
+}
