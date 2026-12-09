@@ -232,3 +232,16 @@ def test_destino_libre_no_pisa(tmp_path):
 ])
 def test_puede_tener_imagenes(url, esperado):
     assert imagenes.puede_tener_imagenes(url) is esperado
+
+
+def test_recortar_para_ruta(tmp_path):
+    """M6: el nombre se acorta para que carpeta + nombre + lo reservado quepa en LARGO_RUTA."""
+    carpeta = tmp_path / ("c" * 100)
+    nombre = imagenes.nombre_seguro("Ñ" * 300, "I" * 64, "jpg")
+    corto = imagenes.recortar_para_ruta(carpeta, nombre, reserva=20)
+    assert corto.endswith(".jpg") and len(str(carpeta / corto)) + 20 <= max(imagenes.LARGO_RUTA,
+                                                                           len(str(carpeta)) + 1 + 8 + 4)
+    assert imagenes.recortar_para_ruta(tmp_path, "corto.jpg") == "corto.jpg"
+    sin_ext = imagenes.recortar_para_ruta(tmp_path / ("d" * 200), "Titulo largo [ID]", reserva=0)
+    assert len(sin_ext) >= 8 and not sin_ext.endswith((" ", "."))
+    assert imagenes.recortar_para_ruta(tmp_path / ("d" * 220), "CON_ y mas texto.jpg").split(".")[0].upper() != "CON"

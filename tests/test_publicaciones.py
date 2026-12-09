@@ -83,7 +83,7 @@ def entorno(monkeypatch, tmp_path):
             if ev["tipo"] in ("listo", "error", "cancelado"):
                 fin.set()
 
-        d = motor.Descarga(url, modo, str(carpeta), al, **kw)
+        d = motor.Descarga(url, modo, str(e.carpeta), al, **kw)
         e.descarga = d
         d.iniciar()
         assert fin.wait(timeout)
@@ -290,3 +290,71 @@ def test_vista_previa_sitio_de_imagen_sin_nada_que_guardar(monkeypatch):
     monkeypatch.setattr(motor, "_ejecutar", lambda a, timeout: motor.subprocess.CompletedProcess(a, 0, vacia, b""))
     with pytest.raises(motor.ErrorDescarga):
         motor.vista_previa("https://www.instagram.com/p/x/")
+
+
+# --- Revisión ecc:python-review (tanda 72): el modo Imagen siempre termina ----------------
+def _sin_descarga(entorno):
+    return [a for a in entorno.llamadas() if "-J" not in a] == []
+
+
+def test_modo_imagen_en_youtube_da_error_claro_sin_bajar_nada(entorno):
+    """H1: «Imagen» con un enlace sin fotos no cae en yt-dlp (KeyError) ni deja la interfaz colgada."""
+    fin = entorno.descargar("https://www.youtube.com/watch?v=abc", "imagen")[-1]
+    assert fin == {"tipo": "error", "texto": motor.SIN_IMAGEN}
+    assert _sin_descarga(entorno)
+
+
+def test_modo_imagen_con_ficha_de_video_da_error_claro(entorno):
+    entorno.usar_ficha(datos={"id": "V", "title": "v", "extractor_key": "Instagram",
+                              "formats": [{"vcodec": "avc1"}], "thumbnails": []})
+    fin = entorno.descargar(IG, "imagen")[-1]
+    assert fin == {"tipo": "error", "texto": motor.SIN_IMAGEN}
+    assert _sin_descarga(entorno)
+
+
+def test_modo_imagen_si_la_ficha_falla_da_error_claro(entorno, monkeypatch):
+    entorno.usar_ficha("ig_foto.json")
+    monkeypatch.setenv("NEGI_J_CODIGO", "1")
+    fin = entorno.descargar(IG, "imagen")[-1]
+    assert fin["tipo"] == "error"
+    assert _sin_descarga(entorno)
+
+
+def test_modo_imagen_en_lista_da_error_claro(entorno):
+    fin = entorno.descargar(IG, "imagen", lista=True)[-1]
+    assert fin == {"tipo": "error", "texto": motor.SIN_IMAGEN}
+
+
+def test_ficha_json_muy_anidada_no_tumba_el_hilo(entorno, monkeypatch, tmp_path):
+    """M4: json.loads lanza RecursionError con miles de niveles; no es OSError ni ValueError."""
+    ruta = tmp_path / "honda.json"
+    ruta.write_text("[" * 200_000 + "]" * 200_000, encoding="utf-8")
+    monkeypatch.setenv("NEGI_FICHA", str(ruta))
+    fin = entorno.descargar(IG, "imagen")[-1]
+    assert fin["tipo"] == "error"
+
+
+def test_un_fallo_inesperado_igual_avisa_a_la_interfaz(entorno, monkeypatch):
+    """H1: cualquier excepción en el hilo termina en un evento de error, no en silencio."""
+    def revienta(self):
+        raise RuntimeError("inesperado")
+
+    monkeypatch.setattr(motor.Descarga, "_pedir_publicacion", revienta)
+    fin = entorno.descargar(IG, "max")[-1]
+    assert fin["tipo"] == "error"
+
+
+def test_carpeta_y_titulo_largos_no_pasan_de_260_caracteres(entorno, monkeypatch):
+    """M6: Descargas con una ruta larga + título largo no deben dar rutas que Windows no acepta."""
+    profunda = entorno.carpeta / ("x" * 30) / ("y" * 30)
+    profunda.mkdir(parents=True)
+    entorno.carpeta = profunda
+    titulo = "Ñ" * 300
+    entorno.usar_ficha(datos={"_type": "playlist", "id": "C" * 80, "title": titulo, "extractor_key": "Instagram",
+                              "entries": [{"id": "E" * 80, "formats": [],
+                                           "thumbnails": [{"url": f"https://cdn/{i}.jpg"}]} for i in range(2)]})
+    fin = entorno.descargar(IG, "imagen")[-1]
+    assert fin["tipo"] == "listo"
+    rutas = [p for p in profunda.rglob("*") if p.is_file()]
+    assert len(rutas) == 2
+    assert all(len(str(p)) < 250 for p in rutas), max(len(str(p)) for p in rutas)

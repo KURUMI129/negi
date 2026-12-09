@@ -21,10 +21,13 @@ from pathlib import Path
 SITIOS_IMAGEN = frozenset({"Instagram", "Pinterest", "Reddit", "TikTok"})
 MAX_ELEMENTOS = 50  # un carrusel de Instagram tiene como mucho 20; más es un sitio hostil
 MAX_LADO = 20_000
+MAX_CABECERA = 256 * 1024  # bytes del principio que se miran; el SOF puede ir tras un EXIF grande
 MAX_PIXELES = 150_000_000  # una bomba de descompresión anuncia medidas enormes en pocos bytes
 CABECERAS_PERMITIDAS = {"user-agent": "User-Agent", "referer": "Referer", "accept": "Accept"}
 MAX_TITULO = 150  # bytes, como PLANTILLA_NOMBRE del motor
 MAX_ID = 64
+LARGO_RUTA = 240  # Windows acepta 260 caracteres por ruta; se deja margen (revisión M6)
+MIN_RAIZ = 8
 _PROHIBIDOS = re.compile(r'[\\/:*?"<>|]')
 _RESERVADOS = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 _EXTENSIONES = {".jpg", ".png", ".gif", ".webp", ".mp4", ".mkv", ".mp3", ".m4a", ".webm", ".opus"}
@@ -181,7 +184,7 @@ def _medidas_webp(d: bytes) -> tuple[int, int]:
 def revisar_imagen(cabecera: bytes) -> tuple[str, int, int]:
     """(extensión, ancho, alto) según los primeros bytes; nunca por la extensión ni el MIME del servidor.
     No dibuja la imagen: las medidas salen de la cabecera y se rechazan las de una bomba de descompresión."""
-    d = bytes(cabecera[:65536])
+    d = bytes(cabecera[:MAX_CABECERA])
     if d.startswith(b"\xff\xd8\xff"):
         ext, (ancho, alto) = "jpg", _medidas_jpeg(d)
     elif d.startswith(b"\x89PNG\r\n\x1a\n") and len(d) >= 24 and d[12:16] == b"IHDR":
@@ -215,6 +218,20 @@ def nombre_seguro(titulo: str, ident: str, ext: str = "") -> str:
     if base.split(".")[0].rstrip().upper() in _RESERVADOS:
         base += "_"
     return f"{base}.{ext}" if ext else base
+
+
+def recortar_para_ruta(carpeta: Path, nombre: str, reserva: int = 0) -> str:
+    """Acorta la raíz de `nombre` (no su extensión) para que `carpeta/nombre` más `reserva` caracteres (lo que irá
+    detrás: « (2)» o los nombres de una subcarpeta) quepa en LARGO_RUTA. Nunca deja menos de MIN_RAIZ caracteres."""
+    sufijo = Path(nombre).suffix if Path(nombre).suffix.lower() in _EXTENSIONES else ""
+    raiz = nombre[: len(nombre) - len(sufijo)]
+    cabe = LARGO_RUTA - len(str(carpeta)) - 1 - len(sufijo) - reserva
+    if len(raiz) <= cabe:
+        return nombre
+    raiz = raiz[: max(MIN_RAIZ, cabe)].rstrip(" .") or "Imagen"
+    if raiz.split(".")[0].rstrip().upper() in _RESERVADOS:
+        raiz += "_"
+    return raiz + sufijo
 
 
 def destino_libre(carpeta: Path, nombre: str) -> Path:

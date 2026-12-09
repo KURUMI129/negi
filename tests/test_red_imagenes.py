@@ -10,6 +10,7 @@ import ssl
 import struct
 import subprocess
 import threading
+import time
 import zlib
 from pathlib import Path
 
@@ -242,3 +243,64 @@ def test_certificado_ajeno_rechazado(bajar, tmp_path):
     with pytest.raises(ImagenRechazada):  # sin el contexto de prueba, el certificado no es de confianza
         red_imagenes.bajar(f"https://imagenes.test:{bajar.puerto}/a.jpg", {}, tmp_path / "x",
                            permitida=lambda ip: True, resolver=lambda h, p: ["127.0.0.1"])
+
+
+# --- Revisión ecc:python-review (tanda 72) -------------------------------------------
+@pytest.mark.parametrize("ip", ["::7f00:1", "::a00:1", "64:ff9b::7f00:1", "64:ff9b:1::a00:1",
+                                "2002:7f00:1::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2"])
+def test_es_publica_rechaza_ipv4_escondida_en_ipv6(ip):
+    """H/M1: IPv4 compatible, NAT64, 6to4 y Teredo llevan dentro una IPv4 que podría ser local."""
+    assert red_imagenes.es_publica(ip) is False
+
+
+def test_redireccion_a_otro_puerto_del_mismo_host_rechazada(bajar):
+    """M3: mismo nombre pero otro puerto (p. ej. un servicio interno): no se sigue."""
+    RUTAS["/r"] = (302, {"Location": f"https://imagenes.test:{bajar.puerto + 1}/a.jpg", "Content-Length": "0"}, b"")
+    with pytest.raises(ImagenRechazada):
+        bajar("/r")
+
+
+def _goteo(espera):
+    def cuerpo():
+        yield jpeg()[:20]
+        for _ in range(1000):
+            time.sleep(espera)
+            yield b"\0"
+    return cuerpo
+
+
+def test_goteo_lento_respeta_el_plazo_total(bajar, monkeypatch):
+    """H2: un servidor que manda un byte cada poco no puede alargar la descarga más allá del plazo."""
+    monkeypatch.setattr(red_imagenes, "PLAZO_TOTAL", 2)
+    RUTAS["/goteo.jpg"] = (200, {}, _goteo(0.3))
+    inicio = time.monotonic()
+    with pytest.raises(ImagenRechazada):
+        bajar("/goteo.jpg")
+    assert time.monotonic() - inicio < 6
+    assert not bajar.destino.exists()
+
+
+def test_goteo_lento_responde_a_cancelar(bajar):
+    """H2: Cancelar corta aunque el servidor no deje de gotear."""
+    RUTAS["/goteo.jpg"] = (200, {}, _goteo(0.3))
+    inicio = time.monotonic()
+    with pytest.raises(ImagenRechazada):
+        bajar("/goteo.jpg", parar=lambda: time.monotonic() - inicio > 1)
+    assert time.monotonic() - inicio < 5
+
+
+def test_dns_lento_respeta_el_plazo(bajar, monkeypatch):
+    """M2: un DNS que no contesta no deja la descarga colgada."""
+    monkeypatch.setattr(red_imagenes, "PLAZO_TOTAL", 1)
+    inicio = time.monotonic()
+    with pytest.raises(ImagenRechazada):
+        bajar("/a.jpg", resolver=lambda h, p: time.sleep(30) or ["127.0.0.1"])
+    assert time.monotonic() - inicio < 5
+
+
+def test_jpeg_con_exif_grande_se_acepta(bajar):
+    """M7: el SOF puede llegar después de 64 KB de EXIF o de perfil de color; sigue siendo una foto válida."""
+    app1 = b"\xff\xe1" + struct.pack(">H", 65000) + b"\0" * 64998
+    foto = jpeg()
+    RUTAS["/exif.jpg"] = (200, {}, foto[:2] + app1 + app1 + foto[2:])
+    assert bajar("/exif.jpg") == "jpg"

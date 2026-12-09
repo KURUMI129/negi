@@ -7,7 +7,9 @@ La URL la elige el sitio, así que se trata como hostil:
 - como mucho 3 redirecciones y siempre al mismo servidor;
 - sin compresión (una respuesta gzip de 50 KB puede ser de 50 MB);
 - tope de bytes contado al leer, sin fiarse de Content-Length;
-- los primeros bytes deciden si es imagen (imagenes.revisar_imagen), nunca el MIME del servidor.
+- los primeros bytes deciden si es imagen (imagenes.revisar_imagen), nunca el MIME del servidor;
+- un vigía cierra la conexión al vencer el plazo o al cancelar, aunque el servidor gotee un byte cada poco
+  (revisión ecc:python-review, H2), y el DNS también tiene plazo.
 """
 
 from __future__ import annotations
@@ -16,12 +18,13 @@ import http.client
 import ipaddress
 import socket
 import ssl
+import threading
 import time
 import urllib.parse
 from pathlib import Path
 from typing import Callable
 
-from .imagenes import ImagenRechazada, revisar_imagen
+from .imagenes import MAX_CABECERA, ImagenRechazada, revisar_imagen
 
 MAX_IMAGEN = 40 * 2**20
 MAX_REDIRECCIONES = 3
@@ -29,6 +32,10 @@ TIEMPO_LECTURA = 15  # segundos sin recibir nada
 PLAZO_TOTAL = 60  # segundos para una imagen entera
 BLOQUE = 65536
 _REDIRECCIONES = {301, 302, 303, 307, 308}
+VUELTA_VIGIA = 0.2  # cada cuánto mira el vigía si hay que cortar
+# IPv6 que llevan una IPv4 dentro (compatible, NAT64, 6to4, Teredo): la IPv4 podría ser local (revisión M1).
+_IPV6_CON_IPV4 = tuple(ipaddress.ip_network(r) for r in ("::/96", "64:ff9b::/96", "64:ff9b:1::/48",
+                                                            "2002::/16", "2001::/32"))
 
 
 def es_publica(ip: str) -> bool:
@@ -38,11 +45,63 @@ def es_publica(ip: str) -> bool:
         return False
     if isinstance(direccion, ipaddress.IPv6Address) and direccion.ipv4_mapped:
         direccion = direccion.ipv4_mapped
+    if isinstance(direccion, ipaddress.IPv6Address) and any(direccion in red for red in _IPV6_CON_IPV4):
+        return False
     return direccion.is_global and not direccion.is_multicast
 
 
 def _resolver(host: str, puerto: int) -> list[str]:
     return [info[4][0] for info in socket.getaddrinfo(host, puerto, type=socket.SOCK_STREAM)]
+
+
+class _Vigia:
+    """Hilo que cierra la conexión en curso si vence el plazo o se cancela. Sin él, una lectura que recibe un byte
+    cada 10 s nunca llega al timeout por lectura y el plazo total solo se miraría entre bloques."""
+
+    def __init__(self, limite: float, parar: Callable[[], bool]) -> None:
+        self.limite, self.parar = limite, parar
+        self.motivo: str | None = None
+        self._conexion: http.client.HTTPConnection | None = None
+        self._fin = threading.Event()
+        self._candado = threading.Lock()
+        threading.Thread(target=self._vigilar, daemon=True, name="vigia-imagen").start()
+
+    def cortar_si_toca(self) -> None:
+        if self.motivo is None:
+            if self.parar():
+                self.motivo = "Cancelada"
+            elif time.monotonic() > self.limite:
+                self.motivo = "La imagen tardó demasiado"
+        if self.motivo is not None:
+            with self._candado:
+                if self._conexion is not None:
+                    _cerrar_a_la_fuerza(self._conexion)
+
+    def vigilar(self, conexion: http.client.HTTPConnection) -> None:
+        with self._candado:
+            self._conexion = conexion
+        self.cortar_si_toca()
+
+    def restante(self) -> float:
+        return max(0.05, self.limite - time.monotonic())
+
+    def terminar(self) -> None:
+        self._fin.set()
+
+    def _vigilar(self) -> None:
+        while not self._fin.wait(VUELTA_VIGIA):
+            self.cortar_si_toca()
+
+
+def _cerrar_a_la_fuerza(conexion: http.client.HTTPConnection) -> None:
+    crudo = conexion.sock
+    if crudo is None:
+        return
+    try:
+        crudo.shutdown(socket.SHUT_RDWR)  # despierta al hilo que está esperando en recv
+    except OSError:
+        pass
+    crudo.close()
 
 
 class _ConexionFija(http.client.HTTPSConnection):
@@ -57,11 +116,32 @@ class _ConexionFija(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(crudo, server_hostname=self.host)
 
 
-def _ip_permitida(host: str, puerto: int, resolver, permitida) -> str:
-    try:
-        candidatas = [host] if _es_ip(host) else resolver(host, puerto)
-    except OSError as e:
-        raise ImagenRechazada(f"No se encontró el servidor de la imagen: {e}") from None
+def _resolver_con_plazo(host: str, puerto: int, resolver: Callable[[str, int], list[str]],
+                        vigia: _Vigia) -> list[str]:
+    """getaddrinfo no tiene plazo ni se puede cancelar: se espera en otro hilo (revisión M2)."""
+    resultado: dict = {}
+
+    def resolver_aparte() -> None:
+        try:
+            resultado["ips"] = resolver(host, puerto)
+        except OSError as e:
+            resultado["error"] = e
+
+    hilo = threading.Thread(target=resolver_aparte, daemon=True, name="dns-imagen")
+    hilo.start()
+    while hilo.is_alive():
+        hilo.join(VUELTA_VIGIA)
+        vigia.cortar_si_toca()
+        if vigia.motivo:
+            raise ImagenRechazada(vigia.motivo)
+    if "error" in resultado:
+        raise ImagenRechazada(f"No se encontró el servidor de la imagen: {resultado['error']}")
+    return list(resultado.get("ips") or [])
+
+
+def _ip_permitida(host: str, puerto: int, resolver: Callable[[str, int], list[str]],
+                  permitida: Callable[[str], bool], vigia: _Vigia) -> str:
+    candidatas = [host] if _es_ip(host) else _resolver_con_plazo(host, puerto, resolver, vigia)
     for ip in candidatas:
         if permitida(ip):
             return ip
@@ -76,21 +156,28 @@ def _es_ip(host: str) -> bool:
         return False
 
 
-def _peticion(url: str, host_inicial: str | None, cabeceras: dict, contexto, resolver, permitida):
+def _peticion(url: str, servidor_inicial: tuple[str, int] | None, cabeceras: dict[str, str],
+              contexto: ssl.SSLContext, resolver: Callable[[str, int], list[str]],
+              permitida: Callable[[str], bool], vigia: _Vigia,
+              ) -> tuple[http.client.HTTPSConnection, http.client.HTTPResponse, tuple[str, int]]:
     p = urllib.parse.urlsplit(url)
     if p.scheme != "https" or not p.hostname:
         raise ImagenRechazada("La imagen no va por https")
-    host = p.hostname.lower()
-    if host_inicial is not None and host != host_inicial:
+    servidor = (p.hostname.lower(), p.port or 443)
+    if servidor_inicial is not None and servidor != servidor_inicial:  # mismo nombre Y mismo puerto (revisión M3)
         raise ImagenRechazada("La imagen redirige a otro servidor")
-    puerto = p.port or 443
-    conexion = _ConexionFija(_ip_permitida(host, puerto, resolver, permitida), host, puerto, contexto)
+    host, puerto = servidor
+    conexion = _ConexionFija(_ip_permitida(host, puerto, resolver, permitida, vigia), host, puerto, contexto)
+    conexion.timeout = min(TIEMPO_LECTURA, vigia.restante())
+    vigia.vigilar(conexion)
     ruta = (p.path or "/") + (f"?{p.query}" if p.query else "")
     conexion.request("GET", ruta, headers={**cabeceras, "Accept-Encoding": "identity"})
-    return conexion, conexion.getresponse(), host
+    vigia.cortar_si_toca()  # si el vigía cortó mientras conectaba, el socket nuevo se cierra aquí
+    return conexion, conexion.getresponse(), servidor
 
 
-def _guardar(respuesta, destino: Path, maximo: int, parar: Callable[[], bool], limite: float) -> str:
+def _guardar(respuesta: http.client.HTTPResponse, destino: Path, maximo: int, parar: Callable[[], bool],
+             limite: float) -> str:
     codificacion = respuesta.getheader("Content-Encoding")
     if codificacion and codificacion.strip().lower() != "identity":
         raise ImagenRechazada("La imagen llegó comprimida")
@@ -104,7 +191,7 @@ def _guardar(respuesta, destino: Path, maximo: int, parar: Callable[[], bool], l
                 raise ImagenRechazada("Cancelada")
             if time.monotonic() > limite:
                 raise ImagenRechazada("La imagen tardó demasiado")
-            trozo = respuesta.read(BLOQUE)
+            trozo = respuesta.read1(BLOQUE)  # lo que haya llegado, sin esperar a juntar el bloque entero
             if not trozo:
                 break
             leidos += len(trozo)
@@ -115,7 +202,7 @@ def _guardar(respuesta, destino: Path, maximo: int, parar: Callable[[], bool], l
                 try:
                     ext = revisar_imagen(principio)[0]
                 except ImagenRechazada:
-                    if len(principio) >= BLOQUE:
+                    if len(principio) >= MAX_CABECERA:  # el EXIF de una foto puede ir antes de las medidas
                         raise
             salida.write(trozo)
     if ext is None:
@@ -131,11 +218,13 @@ def bajar(url: str, cabeceras: dict, destino: Path, *, maximo: int = MAX_IMAGEN,
     ImagenRechazada."""
     contexto = contexto or ssl.create_default_context()
     limite = time.monotonic() + PLAZO_TOTAL
-    actual, host_inicial = url, None
+    actual, servidor_inicial = url, None
+    vigia = _Vigia(limite, parar)
     try:
         for _ in range(MAX_REDIRECCIONES + 1):
-            conexion, respuesta, host = _peticion(actual, host_inicial, cabeceras, contexto, resolver, permitida)
-            host_inicial = host_inicial or host
+            conexion, respuesta, servidor = _peticion(actual, servidor_inicial, cabeceras, contexto, resolver,
+                                                      permitida, vigia)
+            servidor_inicial = servidor_inicial or servidor
             try:
                 if respuesta.status in _REDIRECCIONES:
                     actual = urllib.parse.urljoin(actual, respuesta.getheader("Location") or "")
@@ -149,6 +238,9 @@ def bajar(url: str, cabeceras: dict, destino: Path, *, maximo: int = MAX_IMAGEN,
     except ImagenRechazada:
         destino.unlink(missing_ok=True)
         raise
-    except (OSError, http.client.HTTPException, ValueError) as e:  # ssl.SSLError y socket.timeout son OSError
+    except (OSError, http.client.HTTPException, ValueError, AttributeError) as e:
+        # ssl.SSLError y socket.timeout son OSError; AttributeError: http.client tras cerrar el vigía el socket
         destino.unlink(missing_ok=True)
-        raise ImagenRechazada(f"No se pudo bajar la imagen: {e}") from None
+        raise ImagenRechazada(vigia.motivo or f"No se pudo bajar la imagen: {e}") from None
+    finally:
+        vigia.terminar()

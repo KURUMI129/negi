@@ -317,6 +317,10 @@ def resumen_info(info: dict) -> dict:
 SIN_NADA = "Esta publicación no tiene video ni fotos que Negi pueda guardar."
 SIN_FOTOS = "Esta publicación no tiene fotos. Elige Máxima calidad o Compatible para guardar sus videos."
 FALLARON_IMAGENES = "No se pudo guardar ninguna imagen de la publicación. Inténtalo de nuevo."
+# Lo que va dentro de la subcarpeta de un carrusel: barra, «NN [id].webp» y un posible « (n)».
+RESERVA_CARRUSEL = 1 + 2 + 3 + imagenes.MAX_ID + 5 + 5
+RESERVA_REPETIDO = 5  # « (n)» si ya existe
+SIN_IMAGEN = "Este enlace no tiene fotos para guardar como Imagen. Elige Máxima calidad, MP4 o MP3."
 PLANTILLA_CARRUSEL = "%(playlist_index)02d [%(id)s].%(ext)s"
 ESPERA_FICHA = 60  # segundos para que yt-dlp describa la publicación
 
@@ -440,6 +444,13 @@ class Descarga:
             return 0
 
     def _trabajar(self) -> None:
+        try:
+            self._trabajar_sin_red_de_seguridad()
+        except Exception as e:  # noqa: BLE001 - revisión H1: la interfaz siempre recibe un final, pase lo que pase
+            log.exception("Falló la descarga de %s", self.url)
+            self._final_publicacion([], 0, 0, -1, str(e) or "Error inesperado")
+
+    def _trabajar_sin_red_de_seguridad(self) -> None:
         if imagenes.puede_tener_imagenes(self.url) and not self.lista and not self.recorte:
             publicacion = self._pedir_publicacion()
             if publicacion is not None and publicacion.tipo != "video":
@@ -448,6 +459,9 @@ class Descarga:
             if self.cancelada:
                 self._final([], "", -1, False)
                 return
+        if self.modo == "imagen":  # sin fotos que guardar: yt-dlp no sabe qué es «imagen» (revisión H1)
+            self._final_publicacion([], 0, 0, -1, SIN_IMAGEN)
+            return
         archivos, ultimo_error, codigo = self._intento()
         sin_subtitulos = False
         if (not self.cancelada and not self._motivo_parada and not archivos and self.subtitulos != "no"
@@ -525,10 +539,11 @@ class Descarga:
                 return None
             ficha = json.loads(salida.decode("utf-8", "replace"))
             return imagenes.clasificar(ficha) if isinstance(ficha, dict) else None
-        except (OSError, ValueError) as e:  # ValueError: JSON roto o enlace con caracter nulo
+        except (OSError, ValueError, RecursionError) as e:  # JSON roto, nulo en el enlace o anidado sin fin (M4)
             log.warning("No se pudo leer la ficha de la publicación: %s", e)
             return None
         finally:
+            self.proceso = None  # revisión M5: Cancelar no debe apuntar a un proceso que ya terminó
             _soltar_uso()
 
     def _publicacion(self, pub: imagenes.Publicacion) -> None:
@@ -545,7 +560,9 @@ class Descarga:
         varios = len(pub.elementos) >= 2
         destino = Path(self.carpeta)
         if varios:
-            destino = imagenes.destino_libre(destino, imagenes.nombre_seguro(pub.titulo, pub.id))
+            sub = imagenes.recortar_para_ruta(destino, imagenes.nombre_seguro(pub.titulo, pub.id),
+                                              reserva=RESERVA_CARRUSEL)
+            destino = imagenes.destino_libre(destino, sub)
         guardadas: list[str] = []
         archivos: list[str] = []
         fallidas, codigo, error = 0, 0, ""
@@ -585,6 +602,7 @@ class Descarga:
                 ext = red_imagenes.bajar(e.imagen, e.cabeceras, parte, parar=lambda: self.cancelada)
                 nombre = (imagenes.nombre_seguro(f"{e.indice:02d}", e.id, ext) if varios
                           else imagenes.nombre_seguro(pub.titulo, pub.id or e.id, ext))
+                nombre = imagenes.recortar_para_ruta(destino, nombre, reserva=RESERVA_REPETIDO)
                 destino.mkdir(parents=True, exist_ok=True)
                 guardadas.append(str(self._mover_sin_pisar(parte, destino, nombre)))
             except (imagenes.ImagenRechazada, OSError) as err:
@@ -614,7 +632,7 @@ class Descarga:
                 self.al_evento({"tipo": "cancelado"})
             elif not archivos:
                 texto = (MOTIVOS_PARADA.get(self._motivo_parada or "")
-                         or (error if error in (SIN_NADA, SIN_FOTOS) else None)
+                         or (error if error in (SIN_NADA, SIN_FOTOS, SIN_IMAGEN) else None)
                          or (mensaje_amigable(error) if error else None)
                          or (FALLARON_IMAGENES if fallidas else SIN_NADA))
                 self.al_evento({"tipo": "error", "texto": texto})
