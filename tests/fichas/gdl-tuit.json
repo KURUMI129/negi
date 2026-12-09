@@ -1,0 +1,6 @@
+[
+  [2, {"category": "twitter", "subcategory": "tweet", "tweet_id": 99, "content": "hola", "author": {"name": "nasa"}}],
+  [3, "https://pbs.twimg.com/media/AAA.jpg?name=orig", {"category": "twitter", "tweet_id": 99, "content": "hola", "num": 1, "extension": "jpg"}],
+  [3, "https://pbs.twimg.com/media/BBB.png?name=orig", {"category": "twitter", "tweet_id": 99, "content": "hola", "num": 2, "extension": "png"}],
+  [3, "https://video.twimg.com/ext_tw_video/1/vid/1.mp4", {"category": "twitter", "tweet_id": 99, "content": "hola", "num": 3, "extension": "mp4"}]
+]
