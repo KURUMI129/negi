@@ -6,17 +6,23 @@ from pathlib import Path
 import pytest
 
 from descargador import respaldo
-from descargador.respaldo import FichaRespaldo, argumentos, elegir_imagenes, leer_ficha, usa_respaldo
-from test_imagenes import jpeg, webp_vp8
+from descargador.respaldo import FichaRespaldo, argumentos, leer_ficha, publicacion, usa_respaldo
 
 FICHAS = Path(__file__).parent / "fichas"
+TUIT = "https://x.com/nasa/status/99"
+TIKTOK = "https://www.tiktok.com/@a/photo/754"
+BSKY = "https://bsky.app/profile/jay.bsky.team/post/3n3ayhzmo4s2p"
+DID = "did:plc:oky5czdrnfjpqslsw2a5iclo"
+CID = "bafkreib3sk7i3qc5evwqwwwxwho4x3bgt35n4q6qcqamnbuf2pwmawcd24"
+CDN_BSKY = f"https://cdn.bsky.app/img/feed_fullsize/plain/{DID}/{CID}@jpeg"
 PROHIBIDAS = {"--cookies", "--cookies-from-browser", "--filter", "--exec", "-o", "--option", "-U", "--update",
               "--config", "-c", "--write-log", "--Print"}
 
 
 @pytest.mark.parametrize("url", ["https://x.com/a/status/1", "https://mobile.twitter.com/a/status/1",
                                  "https://www.tiktok.com/@a/photo/7",
-                                 "https://X.COM./a/status/1"])
+                                 "https://X.COM./a/status/1", "https://bsky.app/profile/a.bsky.social/post/3k",
+                                 "https://bsky.app/profile/did:plc:abc/post/3k/", BSKY])
 def test_usa_respaldo_sitios(url):
     assert usa_respaldo(url)
 
@@ -28,94 +34,171 @@ def test_usa_respaldo_fuera_de_la_lista(url):
 
 
 def test_argumentos_fijos(tmp_path):
+    """Solo «-j»: gallery-dl describe la publicación y Negi baja cada foto con su propio cliente (red_imagenes)."""
     url = "https://x.com/a/status/1"
-    assert argumentos(url, tmp_path, ficha=False) == [
-        "--config-ignore", "--no-postprocessors", "--no-input", "--no-colors", "--no-mtime",
-        "--http-timeout", "15", "--filesize-max", "50M", "--range", "1-50",
-        "--cache-file", str(tmp_path / "gdl-cache.sqlite3"),
-        "-D", str(tmp_path / "gdl"), "-f", "{num:>02}.{extension}", "--", url]
+    assert argumentos(url, tmp_path) == [
+        "--config-ignore", "--no-postprocessors", "--no-input", "--no-colors",
+        "--http-timeout", "15", "--range", "1-50",
+        "--cache-file", str(tmp_path / "gdl-cache.sqlite3"), "-j", "--", url]
 
 
-def test_argumentos_ficha(tmp_path):
-    args = argumentos("https://x.com/a/status/1", tmp_path, ficha=True)
-    assert "-j" in args and "-D" not in args and "-f" not in args
-    assert args[args.index("--cache-file") + 1] == str(tmp_path / "gdl-cache.sqlite3")
-    assert args[-2:] == ["--", "https://x.com/a/status/1"]
-
-
-@pytest.mark.parametrize("ficha", [False, True])
-def test_argumentos_sin_opciones_prohibidas(tmp_path, ficha):
-    args = argumentos("https://x.com/a/status/1", tmp_path, ficha=ficha)
-    assert not PROHIBIDAS & set(args[:args.index("--")])
+def test_argumentos_sin_opciones_prohibidas(tmp_path):
+    args = argumentos("https://x.com/a/status/1", tmp_path)
+    assert not (PROHIBIDAS | {"-D", "-d", "-f", "--destination", "--directory"}) & set(args[:args.index("--")])
 
 
 def test_argumentos_url_con_guion(tmp_path):
     malo = "-o exec.command=calc"
-    args = argumentos(malo, tmp_path, ficha=False)
+    args = argumentos(malo, tmp_path)
     assert args[-2:] == ["--", malo] and args.count(malo) == 1
 
 
 def test_argumentos_ruta_con_espacios_y_acentos(tmp_path):
     temporal = tmp_path / "Mis Imágenes"
-    args = argumentos("https://x.com/a/status/1", temporal, ficha=False)
-    assert args[args.index("-D") + 1] == str(temporal / "gdl")
+    args = argumentos("https://x.com/a/status/1", temporal)
+    assert args[args.index("--cache-file") + 1] == str(temporal / "gdl-cache.sqlite3")
 
 
 def test_leer_ficha_tuit():
     salida = (FICHAS / "gdl-tuit.json").read_text(encoding="utf-8")
-    assert leer_ficha(salida) == FichaRespaldo("hola", "99", 2, "https://pbs.twimg.com/media/AAA.jpg?name=orig")
+    assert leer_ficha(salida, TUIT) == FichaRespaldo("hola", "99", (
+        "https://pbs.twimg.com/media/AAA.jpg?name=orig", "https://pbs.twimg.com/media/BBB.png?name=orig"))
 
 
 def test_leer_ficha_tiktok_usa_desc_e_id():
-    salida = json.dumps([[3, "https://p16.tiktokcdn.com/1.jpeg", {"desc": "fotos", "id": "754", "extension": "jpeg"}]])
-    assert leer_ficha(salida) == FichaRespaldo("fotos", "754", 1, "https://p16.tiktokcdn.com/1.jpeg")
+    salida = json.dumps([[3, "https://p16-sign.tiktokcdn.com/1.jpeg", {"desc": "fotos", "id": "754", "extension": "jpeg"}],
+                         [3, "https://p19.tiktokcdn-us.com/2.jpeg", {"desc": "fotos", "id": "754", "extension": "jpeg"}]])
+    ficha = leer_ficha(salida, TIKTOK)
+    assert ficha == FichaRespaldo("fotos", "754", ("https://p16-sign.tiktokcdn.com/1.jpeg",
+                                                   "https://p19.tiktokcdn-us.com/2.jpeg"))
+    assert ficha.miniatura == "https://p16-sign.tiktokcdn.com/1.jpeg"
 
 
-def test_leer_ficha_sin_titulo():
-    salida = json.dumps([[3, "https://cdn.bsky.app/a.webp", {"post_id": "3k", "extension": "webp"}]])
-    assert leer_ficha(salida) == FichaRespaldo("", "3k", 1, "https://cdn.bsky.app/a.webp")
+def test_leer_ficha_bluesky_de_verdad_va_al_cdn():
+    """Ficha real de gallery-dl 1.32.22: la foto se pide al CDN de Bluesky, nunca al servidor que declara el autor."""
+    salida = (FICHAS / "gdl-bluesky.json").read_text(encoding="utf-8")
+    ficha = leer_ficha(salida, BSKY)
+    assert ficha.id == "3n3ayhzmo4s2p" and ficha.titulo
+    assert ficha.fotos == (CDN_BSKY,)
+    assert "bsky.network" not in repr(ficha) and "getBlob" not in repr(ficha)
+
+
+@pytest.mark.parametrize("servidor", ["http://127.0.0.1:8080", "https://192.168.1.1", "http://[::1]",
+                                      "https://router.local", "file://", "http://169.254.169.254"])
+def test_bluesky_ignora_el_servidor_del_autor(servidor):
+    """SSRF de la revisión final de la 72.1: el «serviceEndpoint» del documento DID lo escribe el autor."""
+    url = f"{servidor}/xrpc/com.atproto.sync.getBlob?did={DID}&cid={CID}"
+    salida = json.dumps([[3, url, {"author": {"did": DID}, "filename": CID, "extension": "jpeg", "post_id": "3k"}]])
+    ficha = leer_ficha(salida, BSKY)
+    assert ficha.fotos == (CDN_BSKY,) and ficha.miniatura == CDN_BSKY
+    assert "xrpc" not in repr(ficha)
+
+
+@pytest.mark.parametrize("did,cid", [
+    ("did:plc:../../x", CID), ("did:plc:abc?x=1", CID), ("did:plc:" + "a" * 23, CID), ("did:key:abc", CID),
+    ("did:web:a/b", CID), ("did:web:a%3A8080", CID), ("did:web:a b", CID), (5, CID), (None, CID),
+    (DID, "bafy/../../x"), (DID, CID + "@png"), (DID, CID + "#x"), (DID, CID + "?x"), (DID, ""), (DID, "QmNoEsCidV1"),
+    (DID, CID.upper()), (DID + "\n", CID), (DID, CID + "\n"), (DID, 5)])
+def test_bluesky_did_o_cid_raros_no_se_usan(did, cid):
+    salida = json.dumps([[3, "https://cdn.bsky.app/x.jpg", {"author": {"did": did}, "filename": cid,
+                                                             "extension": "jpeg"}]])
+    assert leer_ficha(salida, BSKY) is None
+
+
+@pytest.mark.parametrize("autor", [None, "did:plc:x", [], {"handle": "a"}])
+def test_bluesky_sin_autor_no_se_usa(autor):
+    salida = json.dumps([[3, "https://cdn.bsky.app/x.jpg", {"author": autor, "filename": CID, "extension": "jpeg"}]])
+    assert leer_ficha(salida, BSKY) is None
+
+
+def test_bluesky_did_web_valido():
+    salida = json.dumps([[3, "u", {"author": {"did": "did:web:fotos.ejemplo.mx"}, "filename": CID, "extension": "png"}]])
+    assert leer_ficha(salida, BSKY).fotos == (
+        f"https://cdn.bsky.app/img/feed_fullsize/plain/did:web:fotos.ejemplo.mx/{CID}@jpeg",)
+
+
+@pytest.mark.parametrize("url", ["https://pbs.twimg.com.evil.net/a.jpg", "https://evilpbs.twimg.com/a.jpg",
+                                 "http://pbs.twimg.com/a.jpg", "https://127.0.0.1/a.jpg", "https://[::1]/a.jpg",
+                                 "https://u:p@pbs.twimg.com/a.jpg", "https://pbs.twimg.com:8443/a.jpg",
+                                 "https://p16.tiktokcdn.com/a.jpg", "https://cdn.bsky.app/a.jpg",
+                                 "https://pbs.twimg.com\\@evil.net/a.jpg", "//pbs.twimg.com/a.jpg",
+                                 "https://pbs.twimg.com/a.jpg\n", "https://pbs.twimg.com/a.jpg#\r\nX: y", "",
+                                 "https://pbs.twimg.com./a.jpg", "https://pbs.twimg.com:/a.jpg"])
+def test_x_solo_acepta_su_servidor(url):
+    salida = json.dumps([[3, url, {"tweet_id": 1, "extension": "jpg"}]])
+    assert leer_ficha(salida, TUIT) is None
+
+
+@pytest.mark.parametrize("url", ["https://tiktokcdn.com.evil.net/a", "https://eviltiktokcdn.com/a",
+                                 "https://p16.tiktokcdn-eu.com/a", "https://pbs.twimg.com/a.jpg",
+                                 "https://p16.tiktokcdn.com:444/a", "https://10.0.0.1/a", "https://tiktokcdn.com./a",
+                                 "https://tiktokcdn.com/a"])
+def test_tiktok_solo_acepta_sus_servidores(url):
+    salida = json.dumps([[3, url, {"id": "7", "extension": "jpeg"}]])
+    assert leer_ficha(salida, TIKTOK) is None
+
+
+def test_tiktok_corto_usa_la_lista_de_tiktok():
+    salida = json.dumps([[3, "https://p16.tiktokcdn.com/1.jpeg", {"id": "7", "extension": "jpeg"}]])
+    assert leer_ficha(salida, "https://vm.tiktok.com/ZMabc/").fotos == ("https://p16.tiktokcdn.com/1.jpeg",)
+
+
+def test_una_foto_mala_no_tumba_las_buenas():
+    salida = json.dumps([[3, "https://127.0.0.1/a.jpg", {"tweet_id": 1, "extension": "jpg"}],
+                         [3, "https://pbs.twimg.com/b.jpg", {"tweet_id": 1, "extension": "jpg"}]])
+    assert leer_ficha(salida, TUIT).fotos == ("https://pbs.twimg.com/b.jpg",)
+
+
+def test_leer_ficha_fuera_de_la_lista_no_da_nada():
+    salida = (FICHAS / "gdl-tuit.json").read_text(encoding="utf-8")
+    assert leer_ficha(salida, "https://www.instagram.com/p/1/") is None
 
 
 @pytest.mark.parametrize("salida", ["", "{}", "[[3]]", "[" * 10000, "no json",
-                                    json.dumps([[3, "u", {"extension": "mp4"}]]),
+                                    json.dumps([[3, "https://pbs.twimg.com/1.mp4", {"extension": "mp4"}]]),
                                     json.dumps([[3, 5, {"extension": "jpg"}]]),
-                                    json.dumps([[3, "u", "no es dict"]]),
-                                    json.dumps([[9, "u", {"extension": "jpg"}], "basura", None])])
+                                    json.dumps([[3, "https://pbs.twimg.com/1.jpg", "no es dict"]]),
+                                    json.dumps([[9, "https://pbs.twimg.com/1.jpg", {"extension": "jpg"}], "basura",
+                                                None])])
 def test_ficha_respaldo_malformada(salida):
-    assert leer_ficha(salida) is None
+    assert leer_ficha(salida, TUIT) is None
 
 
 def test_leer_ficha_texto_raro_no_rompe():
-    salida = json.dumps([[3, "https://a/1.jpg", {"content": ["no", "texto"], "tweet_id": {"x": 1},
-                                                 "extension": "jpg"}]])
-    assert leer_ficha(salida) == FichaRespaldo("", "", 1, "https://a/1.jpg")
+    salida = json.dumps([[3, "https://pbs.twimg.com/1.jpg", {"content": ["no", "texto"], "tweet_id": {"x": 1},
+                                                             "extension": "jpg"}]])
+    assert leer_ficha(salida, TUIT) == FichaRespaldo("", "", ("https://pbs.twimg.com/1.jpg",))
 
 
 def test_leer_ficha_tope():
-    salida = json.dumps([[3, f"https://a/{i}.jpg", {"extension": "jpg"}] for i in range(80)])
-    assert leer_ficha(salida).fotos == respaldo.MAX_ELEMENTOS == 50
+    salida = json.dumps([[3, f"https://pbs.twimg.com/{i}.jpg", {"extension": "jpg"}] for i in range(80)])
+    assert len(leer_ficha(salida, TUIT).fotos) == respaldo.MAX_ELEMENTOS == 50
 
 
-def test_elegir_imagenes(tmp_path):
-    carpeta = tmp_path / "Mis Imágenes"
-    carpeta.mkdir()
-    (carpeta / "01.jpg").write_bytes(jpeg(100, 80))
-    (carpeta / "02.mp4").write_bytes(b"\0\0\0\x18ftypmp42" + b"\0" * 64)
-    (carpeta / "03.png").write_bytes(b"<html><script>alert(1)</script></html>")
-    (carpeta / "04.webp").write_bytes(webp_vp8(50, 40))
-    (carpeta / "05.jpg").mkdir()
-    (carpeta / "05.jpg" / "06.jpg").write_bytes(jpeg(10, 10))
-    assert elegir_imagenes(carpeta) == [(carpeta / "01.jpg", "jpg"), (carpeta / "04.webp", "webp")]
+def test_publicacion_carrusel_y_suelta():
+    ficha = FichaRespaldo("hola", "99", ("https://pbs.twimg.com/1.jpg", "https://pbs.twimg.com/2.jpg"))
+    pub = publicacion(ficha)
+    assert (pub.tipo, pub.titulo, pub.id, pub.fotos) == ("carrusel", "hola", "99", 2)
+    assert [(e.indice, e.id, e.tipo, e.imagen, e.cabeceras) for e in pub.elementos] == [
+        (1, "99", "imagen", "https://pbs.twimg.com/1.jpg", {}), (2, "99", "imagen", "https://pbs.twimg.com/2.jpg", {})]
+    assert publicacion(FichaRespaldo("", "", ("https://pbs.twimg.com/1.jpg",))).tipo == "imagen"
 
 
-def test_elegir_imagenes_tope(tmp_path):
-    for i in range(80):
-        (tmp_path / f"{i:03}.jpg").write_bytes(jpeg(10, 10))
-    assert len(elegir_imagenes(tmp_path)) == 50
+@pytest.mark.parametrize("url", ["https://bsky.app/profile/did:web:127.0.0.1/post/3k",
+                                 "https://bsky.app/profile/did:web:evil.example/post/3k",
+                                 "https://bsky.app/profile/a%2Fb/post/3k"])
+def test_ataque_enlace_bluesky_con_did_web_no_se_usa(url):
+    """Con «did:web:<host>» en el enlace, gallery-dl pediría https://<host>/.well-known/did.json (quizá en la red local)
+    solo para dar la ficha. Solo se aceptan handles y did:plc."""
+    assert usa_respaldo("https://bsky.app/profile/did:plc:oky5czdrnfjpqslsw2a5iclo/post/3k")  # CONTROL
+    assert not usa_respaldo(url)
 
 
-def test_elegir_imagenes_sin_carpeta(tmp_path):
-    assert elegir_imagenes(tmp_path / "no-existe") == []
+@pytest.mark.parametrize("url", ["https://evil.com\\@x.com/a/status/1", "https://x.com/a/status/\u0661",
+                                 "https://x.com/a/status/1\u200b", "https://x.com/a b/status/1"])
+def test_enlace_raro_no_usa_el_respaldo(url):
+    """Como Android (java.net.URI): barra invertida, dígitos no ASCII o caracteres invisibles no son de la lista."""
+    assert not usa_respaldo(url)
 
 
 # --- revisión final de la 72.1 ----------------------------------------------------------
@@ -133,20 +216,6 @@ def test_usa_respaldo_no_con_perfiles_ni_busquedas(url):
     """Un perfil bajaría hasta 50 fotos de tuits distintos y sus nombres {num} chocarían entre sí."""
     assert not usa_respaldo(url)
 
-
-def test_elegir_imagenes_ignora_partes_a_medio_bajar(tmp_path):
-    """gallery-dl baja a «NN.ext.part» y renombra al terminar: un corte deja la parte con cabecera buena."""
-    (tmp_path / "01.jpg").write_bytes(jpeg(10, 10))
-    (tmp_path / "02.jpg.part").write_bytes(jpeg(10, 10))
-    (tmp_path / "foto.jpg").write_bytes(jpeg(10, 10))
-    assert elegir_imagenes(tmp_path) == [(tmp_path / "01.jpg", "jpg")]
-
-
-@pytest.mark.parametrize("url", ["https://bsky.app/profile/a.bsky.social/post/3k", "https://bsky.app/profile/a/post/b"])
-def test_usa_respaldo_no_con_bluesky(url):
-    """gallery-dl baja las fotos de Bluesky del servidor que declara el autor (su documento DID), sin validarlo:
-    podría ser una IP de la red local. Hasta bajarlas con el cliente blindado de Negi, Bluesky no usa el respaldo."""
-    assert not usa_respaldo(url)
 
 
 @pytest.mark.parametrize("url", ["r://x.com/a/status/1", "ftp://x.com/a/status/1", "file://x.com/a/status/1",

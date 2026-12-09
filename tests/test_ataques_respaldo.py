@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 
 from descargador import motor, respaldo, rutas
-from test_imagenes import jpeg
 from test_publicaciones import entorno  # noqa: F401 - yt-dlp falso de la tanda 72
 from test_respaldo_motor import TUIT, TUIT_SIN_FORMATOS, gdl  # noqa: F401 - gallery-dl falso
 
@@ -72,8 +71,7 @@ def test_ataque_config_plantado_no_se_ejecuta(gdl_exe, casa, tmp_path):
     testigo.unlink()
     temporal = tmp_path / "trabajo"
     temporal.mkdir()
-    for ficha in (True, False):
-        _correr(gdl_exe, respaldo.argumentos(LOCAL, temporal, ficha=ficha), env, tmp_path)
+    _correr(gdl_exe, respaldo.argumentos(LOCAL, temporal), env, tmp_path)
     assert not testigo.exists()
 
 
@@ -88,7 +86,7 @@ def test_ataque_config_en_home_tampoco(gdl_exe, casa, tmp_path):
     testigo.unlink()
     temporal = tmp_path / "trabajo"
     temporal.mkdir()
-    _correr(gdl_exe, respaldo.argumentos(LOCAL, temporal, ficha=True), env, tmp_path)
+    _correr(gdl_exe, respaldo.argumentos(LOCAL, temporal), env, tmp_path)
     assert not testigo.exists()
 
 
@@ -110,7 +108,7 @@ def test_ataque_cache_pickle_plantada_no_se_lee(gdl_exe, casa, tmp_path):
     testigo.unlink()
     temporal = tmp_path / "trabajo"
     temporal.mkdir()
-    args = respaldo.argumentos(LOCAL, temporal, ficha=True)
+    args = respaldo.argumentos(LOCAL, temporal)
     fijas = args[:args.index("-j")]  # las opciones de Negi, incluida --cache-file dentro de la carpeta del trabajo
     _correr(gdl_exe, [*fijas, "--cache-show", "ALL"], env, tmp_path)
     assert not testigo.exists()
@@ -126,7 +124,7 @@ def test_ataque_url_con_opciones(gdl_exe, casa, tmp_path, url):
     url = url.replace("MALO", str(malo))
     temporal = tmp_path / "trabajo"
     temporal.mkdir()
-    r = _correr(gdl_exe, respaldo.argumentos(url, temporal, ficha=True), env, tmp_path)
+    r = _correr(gdl_exe, respaldo.argumentos(url, temporal), env, tmp_path)
     assert not testigo.exists()
     assert r.returncode != 0  # la trató como una URL que no entiende, no como una opción
     if url.startswith("-oglobals"):
@@ -134,29 +132,31 @@ def test_ataque_url_con_opciones(gdl_exe, casa, tmp_path, url):
         assert testigo.exists()
 
 
-# --- con el flujo completo de la descarga (gallery-dl falso: los archivos los decide el ataque) ---------------
-def test_ataque_archivo_disfrazado_con_una_foto_buena(entorno, gdl):  # noqa: F811
+# --- con el flujo completo de la descarga (gallery-dl falso: la ficha la decide el ataque) ---------------
+def test_ataque_ficha_con_servidores_ajenos_solo_baja_los_de_la_lista(entorno, gdl):  # noqa: F811
+    """gallery-dl describe lo que el sitio le diga: Negi solo baja de los servidores del sitio del enlace."""
     entorno.usar_ficha(datos=TUIT_SIN_FORMATOS)
-    gdl.archivos(("01.jpg", b"<svg onload=alert(1)>"), ("02.jpg", b"MZ\x90\0PE" + b"\0" * 80),
-                 ("03.jpg", jpeg(10, 10)), ("04.png", b"<!doctype html>"))
+    gdl.ficha([[3, u, {"tweet_id": 99, "extension": "jpg"}] for u in (
+        "https://127.0.0.1/a.jpg", "https://192.168.0.1/b.jpg", "http://pbs.twimg.com/c.jpg",
+        "https://pbs.twimg.com.evil.net/d.jpg", "https://p16.tiktokcdn.com/e.jpg", "file:///C:/Windows/win.ini",
+        "https://pbs.twimg.com/media/BUENA.jpg")])
     listo = entorno.descargar(TUIT, "imagen")[-1]
     assert listo["tipo"] == "listo" and listo["fotos"] == 1
-    guardados = [p for p in entorno.carpeta.rglob("*") if p.is_file()]
-    assert len(guardados) == 1 and guardados[0].read_bytes() == jpeg(10, 10)
+    assert entorno.bajadas == ["https://pbs.twimg.com/media/BUENA.jpg"]
 
 
 def test_ataque_mas_de_50(entorno, gdl):  # noqa: F811
     entorno.usar_ficha(datos=TUIT_SIN_FORMATOS)
-    gdl.archivos(*[(f"{i:03}.jpg", jpeg(10, 10)) for i in range(80)])
+    gdl.ficha([[3, f"https://pbs.twimg.com/media/{i:03}.jpg", {"tweet_id": 99, "extension": "jpg"}]
+               for i in range(80)])
     listo = entorno.descargar(TUIT, "imagen", timeout=60)[-1]
-    assert listo["fotos"] == 50
+    assert listo["fotos"] == 50 and len(entorno.bajadas) == 50
     assert len([p for p in entorno.carpeta.rglob("*") if p.is_file()]) == 50
 
 
-@pytest.mark.parametrize("nombre", ["con.jpg", "a‮gpj.exe", "..jpg", "sin-extension", " .jpg"])
-def test_ataque_nombres_raros_se_ignoran(entorno, gdl, nombre):  # noqa: F811
-    """Solo vale el nombre que Negi le impone a gallery-dl (NN.ext); lo demás no se guarda ni con el nombre de Negi."""
+def test_ataque_cache_de_la_ficha_se_borra(entorno, gdl):  # noqa: F811
+    """La caché que se le da a gallery-dl (pickle) nunca sobrevive al trabajo."""
     entorno.usar_ficha(datos=TUIT_SIN_FORMATOS)
-    gdl.archivos((nombre, jpeg(10, 10)))
-    assert entorno.descargar(TUIT, "imagen")[-1] == {"tipo": "error", "texto": motor.SIN_IMAGEN}
-    assert [q for q in entorno.carpeta.rglob("*") if q.is_file()] == []
+    entorno.descargar(TUIT, "imagen")
+    cache = Path(gdl.llamadas()[0][gdl.llamadas()[0].index("--cache-file") + 1])
+    assert not cache.exists() and not cache.parent.exists()
