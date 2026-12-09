@@ -63,7 +63,8 @@ function textoCarrusel(r) {
   return `Carrusel · ${partes.join(" y ")}`;
 }
 function textoInsignia(r) {
-  if (r.tipo === "imagen") return "Imagen";
+  // Tanda 72.1: varias fotos que solo gallery-dl entiende llegan como «imagen» (solo se ofrece ese formato).
+  if (r.tipo === "imagen") return r.fotos > 1 ? contar(r.fotos, "foto", "fotos") : "Imagen";
   if (r.tipo === "fotos_musica") return "Fotos con música";
   if (r.tipo === "carrusel") return textoCarrusel(r);
   return r.es_lista ? "Lista de reproducción" : textoCalidad(r.alto_max);

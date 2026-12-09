@@ -167,8 +167,10 @@ def test_creditos_gallerydl():
 
 
 def test_gallerydl_nunca_con_actualizar():
-    # Sin actualizador propio en esta tanda: gallery-dl se actualiza con cada versión de Negi.
+    # Sin actualizador propio en esta tanda: gallery-dl se actualiza con cada versión de Negi. motor.py sí usa -U,
+    # pero para yt-dlp; gallery-dl solo se llama con los argumentos fijos de respaldo.py, que no lo tienen.
+    assert '"-U"' not in _leer(RAIZ / "app" / "descargador" / "respaldo.py")
+    assert '"--update"' not in _leer(RAIZ / "app" / "descargador" / "respaldo.py")
     for py in (RAIZ / "app" / "descargador").glob("*.py"):
-        texto = _leer(py)
-        if "gallery" in texto:
-            assert '"-U"' not in texto and '"--update"' not in texto, py.name
+        for llamada in re.findall(r"_comando_gdl\((.*)", _leer(py)):
+            assert llamada.startswith(("respaldo.argumentos(", "args: list")), (py.name, llamada)

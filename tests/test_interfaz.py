@@ -192,3 +192,12 @@ def test_fotos_guardadas_en_femenino_y_boton_ver():
     assert '"guardadas"' in js
     assert '<span id="reproducir-texto">Reproducir</span>' in html
     assert '$("reproducir-texto").textContent = soloFotos ? "Ver" : "Reproducir"' in js
+
+
+# --- Tanda 72.1: varias fotos que solo gallery-dl entiende (tipo «imagen» con fotos > 1) ---
+
+@pytest.mark.parametrize("r, esperado", [('{tipo: "imagen", fotos: 1}', "Imagen"), ('{tipo: "imagen"}', "Imagen"),
+                                         ('{tipo: "imagen", fotos: 5}', "5 fotos")])
+def test_insignia_de_varias_fotos_del_respaldo(r, esperado):
+    js = "\n".join(_funcion_js(f) for f in ("contar", "textoInsignia"))
+    assert _correr_js(js + f"\nprocess.stdout.write(textoInsignia({r}))") == esperado

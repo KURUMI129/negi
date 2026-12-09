@@ -9,12 +9,13 @@ import re
 import secrets
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Callable
 
-from . import imagenes, red_imagenes, rutas
+from . import imagenes, red_imagenes, respaldo, rutas
 from .errores import limpiar, mensaje_amigable
 
 SIN_VENTANA = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -222,7 +223,16 @@ def barrer_temporales_viejas(carpeta: Path) -> None:
 
 
 def _ejecutar(args: list[str], timeout: float) -> subprocess.CompletedProcess:
-    p = subprocess.Popen(_comando(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    return _correr(_comando(args), timeout)
+
+
+def _comando_gdl(args: list[str]) -> list[str]:
+    """Tanda 72.1: gallery-dl.exe empaquetado, por ruta completa. Los argumentos salen siempre de respaldo.argumentos."""
+    return [str(rutas.herramienta("gallery-dl.exe")), *args]
+
+
+def _correr(comando: list[str], timeout: float) -> subprocess.CompletedProcess:
+    p = subprocess.Popen(comando, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          stdin=subprocess.DEVNULL, creationflags=SIN_VENTANA, env=_entorno())
     with _candado_vivos:
         _vivos.add(p)
@@ -263,22 +273,57 @@ def detener_al_cerrar(espera: float = 5) -> None:
         log.warning("Negi se cerró antes de que la actualización de yt-dlp terminara de revisarse")
 
 
+ESPERA_VISTA = 45  # segundos para la ficha de la vista previa (yt-dlp y, si hace falta, gallery-dl)
+
+
 def vista_previa(url: str) -> dict:
     url = url.strip()
     if not url:
         raise ErrorDescarga("Pega primero el enlace del video.")
     try:
+        return _vista_ytdlp(url)
+    except ErrorDescarga:
+        # Tanda 72.1: en X, TikTok y Bluesky, si yt-dlp no puede, gallery-dl dice cuántas fotos hay (sin bajarlas).
+        if respaldo.usa_respaldo(url) and (ficha := _ficha_respaldo(url, ESPERA_VISTA)):
+            return resumen_respaldo(ficha)
+        raise
+
+
+def _ficha_respaldo(url: str, espera: float) -> respaldo.FichaRespaldo | None:
+    """Ficha de «gallery-dl -j» en una carpeta propia (su caché nueva) que se borra al terminar. None si no hay fotos,
+    tarda demasiado o gallery-dl no está."""
+    temporal = Path(tempfile.mkdtemp(prefix=".negi-gdl-"))
+    try:
+        r = _correr(_comando_gdl(respaldo.argumentos(url, temporal, ficha=True)), espera)
+    except (subprocess.TimeoutExpired, OSError, ValueError) as e:
+        log.warning("gallery-dl no dio la ficha: %s", e)
+        return None
+    finally:
+        shutil.rmtree(temporal, ignore_errors=True)
+    # Con varias fotos y una que falla, gallery-dl sale con código ≠ 0 pero la ficha sirve: se mira lo que trae.
+    return respaldo.leer_ficha(r.stdout.decode("utf-8", "replace"))
+
+
+def resumen_respaldo(ficha: respaldo.FichaRespaldo) -> dict:
+    """Mismo resumen que resumen_info, para una publicación que solo gallery-dl entiende: se ofrece solo «Imagen»."""
+    return {"titulo": ficha.titulo or "Sin título", "canal": "", "duracion": None, "miniatura": ficha.miniatura,
+            "alto_max": None, "es_lista": False, "cantidad": ficha.fotos, "tamano": None, "tipo": "imagen",
+            "fotos": ficha.fotos, "videos": 0}
+
+
+def _vista_ytdlp(url: str) -> dict:
+    try:
         # Tanda 72: solo en sitios que publican fotos, una ficha sin video no es un error (las fotos vienen en
         # «thumbnails»). En los demás sigue el error de siempre, con su mensaje (p. ej. un directo que no empieza).
         extra = ["--ignore-no-formats-error"] if imagenes.puede_tener_imagenes(url) else []
-        r = _ejecutar([*_comunes(), "-J", *extra, "--no-playlist", "--flat-playlist", "--", url], timeout=45)
+        r = _ejecutar([*_comunes(), "-J", *extra, "--no-playlist", "--flat-playlist", "--", url], timeout=ESPERA_VISTA)
     except subprocess.TimeoutExpired:
         raise ErrorDescarga("La conexión tardó demasiado. Inténtalo de nuevo.") from None
     salida = r.stdout.decode("utf-8", "replace")
     if r.returncode != 0 or not salida.strip():
         raise ErrorDescarga(mensaje_amigable(r.stderr.decode("utf-8", "replace") or "error desconocido"))
     resumen = resumen_info(json.loads(salida))
-    if resumen["tipo"] == "sin_formatos" and imagenes.puede_tener_imagenes(url):
+    if resumen["tipo"] == "sin_formatos" and (imagenes.puede_tener_imagenes(url) or respaldo.usa_respaldo(url)):
         raise ErrorDescarga(SIN_NADA)
     return resumen
 
