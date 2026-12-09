@@ -321,8 +321,12 @@ FALLARON_IMAGENES = "No se pudo guardar ninguna imagen de la publicación. Inté
 RESERVA_CARRUSEL = 1 + 2 + 3 + imagenes.MAX_ID + 5 + 5
 RESERVA_REPETIDO = 5  # « (n)» si ya existe
 SIN_IMAGEN = "Este enlace no tiene fotos para guardar como Imagen. Elige Máxima calidad, MP4 o MP3."
-PLANTILLA_CARRUSEL = "%(playlist_index)02d [%(id)s].%(ext)s"
+# Revisión de seguridad L3: el id se acota como en Android (RESERVA_CARRUSEL ya supone 64).
+PLANTILLA_CARRUSEL = "%(playlist_index)02d [%(id).64B].%(ext)s"
 ESPERA_FICHA = 60  # segundos para que yt-dlp describa la publicación
+# Revisión de seguridad M1: tope de las fotos de una publicación entera, además del de cada foto.
+TOPE_PUBLICACION = 300 * 1024 * 1024  # bytes
+PLAZO_PUBLICACION = 10 * 60  # segundos
 
 MOTIVOS_PARADA = {
     "disco": "Se detuvo la descarga: el disco se estaba quedando sin espacio (queda menos de 1 GB libre).",
@@ -589,8 +593,14 @@ class Descarga:
                         varios: bool) -> tuple[list[str], int]:
         guardadas: list[str] = []
         fallidas = 0
+        usados = 0
+        inicio = time.monotonic()
         for n, e in enumerate(fotos, start=1):
             if self.cancelada or self._motivo_parada:
+                break
+            if usados >= TOPE_PUBLICACION or time.monotonic() - inicio >= PLAZO_PUBLICACION:
+                fallidas += len(fotos) - n + 1  # lo que falta cuenta como "no se pudo guardar"
+                log.warning("La publicación pasó su tope total; quedan %d imágenes sin bajar", len(fotos) - n + 1)
                 break
             medir = destino if destino.exists() else Path(self.carpeta)
             if _espacio_libre(str(medir)) < MARGEN_DISCO + red_imagenes.MAX_IMAGEN:
@@ -600,6 +610,7 @@ class Descarga:
             try:
                 self._temporal.mkdir(parents=True, exist_ok=True)
                 ext = red_imagenes.bajar(e.imagen, e.cabeceras, parte, parar=lambda: self.cancelada)
+                usados += parte.stat().st_size
                 nombre = (imagenes.nombre_seguro(f"{e.indice:02d}", e.id, ext) if varios
                           else imagenes.nombre_seguro(pub.titulo, pub.id or e.id, ext))
                 nombre = imagenes.recortar_para_ruta(destino, nombre, reserva=RESERVA_REPETIDO)

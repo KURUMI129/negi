@@ -358,3 +358,26 @@ def test_carpeta_y_titulo_largos_no_pasan_de_260_caracteres(entorno, monkeypatch
     rutas = [p for p in profunda.rglob("*") if p.is_file()]
     assert len(rutas) == 2
     assert all(len(str(p)) < 250 for p in rutas), max(len(str(p)) for p in rutas)
+
+
+# --- Revision de seguridad de la tanda 72 ---
+
+def test_publicacion_enorme_se_corta_en_su_tope_total(entorno, monkeypatch):
+    # M1: ademas del tope de cada foto, uno por publicacion (50 x 40 MB serian 2 GB).
+    entorno.usar_ficha("ig_carrusel_mixto.json")
+    monkeypatch.setattr(motor, "TOPE_PUBLICACION", 3)  # cada foto falsa pesa 3 bytes
+    listo = entorno.descargar(IG, "imagen")[-1]
+    assert listo["tipo"] == "listo" and listo["fotos"] == 1 and listo["incompleta"] is True
+    assert len(entorno.bajadas) == 1
+
+
+def test_publicacion_lenta_se_corta_en_su_plazo_total(entorno, monkeypatch):
+    entorno.usar_ficha("ig_carrusel_mixto.json")
+    monkeypatch.setattr(motor, "PLAZO_PUBLICACION", 0)
+    assert entorno.descargar(IG, "imagen")[-1]["tipo"] == "error"
+    assert entorno.bajadas == []
+
+
+def test_plantilla_del_carrusel_acota_el_id():
+    # L3: un id hostil de miles de caracteres romperia la ruta (Android ya usa %(id).64B).
+    assert "%(id).64B" in motor.PLANTILLA_CARRUSEL
