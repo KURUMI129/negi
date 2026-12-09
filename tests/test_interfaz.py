@@ -154,3 +154,41 @@ def test_campo_de_enlace_con_anillo_de_foco():
 
 def test_nombre_de_archivo_recortado_se_puede_leer_completo():
     assert '$("listo-archivo").title' in leer_ui("app.js")
+
+
+# --- Tanda 72: formato «Imagen» para fotos y carruseles ---
+
+def test_hay_radio_imagen_escondido_de_entrada():
+    html = leer_ui("index.html")
+    assert re.search(r'<label class="formato" id="formato-imagen" hidden>\s*<input type="radio" name="modo" value="imagen">', html)
+    assert '<symbol id="i-imagen"' in html
+
+
+def test_app_js_habilita_formatos_por_tipo():
+    js = leer_ui("app.js")
+    assert "function habilitarFormatos(tipo)" in js
+    for tipo, modos in {"imagen": '["imagen"]', "fotos_musica": '["imagen", "mp3"]',
+                        "carrusel": '["max", "mp4", "mp3", "imagen"]', "video": '["max", "mp4", "mp3"]'}.items():
+        assert f"{tipo}: {modos}" in js
+    assert "habilitarFormatos(r.tipo" in js
+
+
+def test_textos_de_fotos():
+    js = leer_ui("app.js")
+    assert 'imagen: "Imagen"' in js  # NOMBRE_MODO para la cola y el historial
+    assert "function textoGuardados(fotos, videos)" in js
+    assert '"Fotos con música"' in js and "Carrusel · " in js
+
+
+def test_cuatro_formatos_en_dos_columnas():
+    css = leer_ui("estilos.css")
+    assert '.formatos[data-visibles="4"]' in css and '.formatos[data-visibles="1"]' in css
+
+
+def test_fotos_guardadas_en_femenino_y_boton_ver():
+    """Tanda 72: «3 fotos guardadas» (no «guardados») y el botón dice «Ver» si solo hay fotos."""
+    js = (UI / "app.js").read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    assert '"guardadas"' in js
+    assert '<span id="reproducir-texto">Reproducir</span>' in html
+    assert '$("reproducir-texto").textContent = soloFotos ? "Ver" : "Reproducir"' in js

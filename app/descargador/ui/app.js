@@ -11,7 +11,14 @@ const PASOS = {
   Merger: "Uniendo imagen y sonido…", ExtractAudio: "Convirtiendo a MP3…",
   FixupM3u8: "Arreglando el archivo…", MoveFiles: "Guardando…",
 };
-const NOMBRE_MODO = { max: "Máxima calidad", mp4: "MP4", mp3: "MP3" };
+const NOMBRE_MODO = { max: "Máxima calidad", mp4: "MP4", mp3: "MP3", imagen: "Imagen" };
+// Tanda 72: qué formatos tienen sentido según lo que trae la publicación.
+const FORMATOS_POR_TIPO = {
+  imagen: ["imagen"],
+  fotos_musica: ["imagen", "mp3"],
+  carrusel: ["max", "mp4", "mp3", "imagen"],
+  video: ["max", "mp4", "mp3"],
+};
 
 // ---------- utilidades ----------
 function duracion(s) {
@@ -37,6 +44,30 @@ const textoCalidadElegida =(m, c) => (c ? (m === "mp3" ? `${c} kbps` : `${c}p`) 
 const pareceEnlace =(t) => /^(https?:\/\/)?([\w-]+\.)+[a-z]{2,}\/\S+/i.test((t || "").trim());
 const nombreArchivo = (ruta) => ruta.split(/[\\/]/).pop();
 const limpio = (t) => (t && !/unknown|n\/a/i.test(t) ? t : "");
+function contar(n, uno, varios) {
+  n = Number(n) || 0;
+  return `${new Intl.NumberFormat("es-MX").format(n)} ${n === 1 ? uno : varios}`;
+}
+function textoGuardados(fotos, videos) {
+  const partes = [];
+  if (fotos) partes.push(contar(fotos, "foto", "fotos"));
+  if (videos) partes.push(contar(videos, "video", "videos"));
+  const total = (Number(fotos) || 0) + (Number(videos) || 0);
+  if (!Number(videos)) return `${partes.join(" y ")} ${total === 1 ? "guardada" : "guardadas"}`;  // solo fotos
+  return `${partes.join(" y ")} ${total === 1 ? "guardado" : "guardados"}`;
+}
+function textoCarrusel(r) {
+  const partes = [];
+  if (r.fotos) partes.push(contar(r.fotos, "foto", "fotos"));
+  if (r.videos) partes.push(contar(r.videos, "video", "videos"));
+  return `Carrusel · ${partes.join(" y ")}`;
+}
+function textoInsignia(r) {
+  if (r.tipo === "imagen") return "Imagen";
+  if (r.tipo === "fotos_musica") return "Fotos con música";
+  if (r.tipo === "carrusel") return textoCarrusel(r);
+  return r.es_lista ? "Lista de reproducción" : textoCalidad(r.alto_max);
+}
 function contarVideos(n) {
   n = Number(n) || 0; // si al backend le falta el dato, "0 videos" y no "NaN videos"
   return `${new Intl.NumberFormat("es-MX").format(n)} ${n === 1 ? "video" : "videos"}`;
@@ -88,8 +119,26 @@ function pedirPermisoNotificaciones() {
 // ---------- calidad ----------
 const subtitulosElegidos = () => document.querySelector("input[name=subtitulos]:checked").value;
 
+// Muestra solo los formatos que sirven para esta publicación y deja marcado el que la usuaria prefiere.
+function habilitarFormatos(tipo) {
+  const permitidos = FORMATOS_POR_TIPO[tipo] || FORMATOS_POR_TIPO.video;
+  const actual = modo();
+  if (estado.modoPreferido === undefined) estado.modoPreferido = actual;
+  for (const label of document.querySelectorAll(".formatos .formato")) {
+    label.hidden = !permitidos.includes(label.querySelector("input").value);
+  }
+  document.querySelector(".formatos").dataset.visibles = String(permitidos.length);
+  const elegido = permitidos.includes(estado.modoPreferido) ? estado.modoPreferido
+    : permitidos.includes(actual) ? actual : permitidos[0];
+  document.querySelector(`input[name=modo][value=${elegido}]`).checked = true;
+}
+
 function ajustarCalidades() {
+  const esImagen = modo() === "imagen";
   const esAudio = modo() === "mp3";
+  // Las fotos se guardan tal cual: ni calidad, ni subtítulos, ni recorte.
+  $("calidades").hidden = esImagen;
+  $("mas-opciones").hidden = esImagen;
   $("subtitulos").hidden = esAudio;  // los subtítulos no aplican a "Solo audio"
   const alto = estado.vista && !estado.vista.es_lista ? estado.vista.alto_max : null;
   for (const input of document.querySelectorAll("input[name=calidad]")) {
@@ -107,6 +156,7 @@ function limpiarVista() {
   $("vista").hidden = true;
   $("btn-descargar").disabled = $("btn-agregar").disabled = true;
   $("enlace").removeAttribute("aria-invalid");
+  habilitarFormatos("video");
   ajustarCalidades();
 }
 
@@ -145,12 +195,14 @@ async function pedirVista(url) {
   // El canal se recorta con "…"; la duración y el tamaño nunca (break-ui: un canal largo los escondía).
   $("vista-canal").textContent = r.canal || "";
   $("vista-canal").title = r.canal || "";
-  $("vista-datos").textContent = [r.es_lista ? contarVideos(r.cantidad) : duracion(r.duracion),
+  const esPublicacion = ["imagen", "fotos_musica", "carrusel"].includes(r.tipo);
+  $("vista-datos").textContent = [r.es_lista ? contarVideos(r.cantidad) : esPublicacion ? "" : duracion(r.duracion),
     r.tamano ? `≈ ${tamanoBonito(r.tamano)}` : ""].filter(Boolean).join(" · ");
-  $("vista-insignia").textContent = r.es_lista ? "Lista de reproducción" : textoCalidad(r.alto_max);
+  $("vista-insignia").textContent = textoInsignia(r);
   $("vista-insignia").hidden = !$("vista-insignia").textContent;
   miniatura($("miniatura"), r.miniatura);
   $("btn-descargar").disabled = $("btn-agregar").disabled = false;
+  habilitarFormatos(r.tipo || "video");
   ajustarCalidades();
 }
 
@@ -175,7 +227,7 @@ async function encolar(ahora) {
   const desde = $("desde").value.trim(), hasta = $("hasta").value.trim();
   const errorRecorte = await api().error_recorte(desde, hasta, estado.vista.duracion || null);
   if (errorRecorte) { mostrarError(errorRecorte); $(desde && !hasta ? "desde" : "hasta").focus(); return; }
-  const subs = modo() === "mp3" ? "no" : subtitulosElegidos();
+  const subs = modo() === "mp3" || modo() === "imagen" ? "no" : subtitulosElegidos();
   const id = ahora
     ? await api().descargar(estado.url, modo(), calidadElegida(), lista, estado.vista.titulo,
                             estado.vista.miniatura || "", subs, desde, hasta, estado.vista.duracion || null)
@@ -334,9 +386,14 @@ window.alEvento = (e) => {
       estado.ultimoArchivo = e.archivo;
       notificar("✓ Descarga lista", e.titulo);
       if (!e.quedan) {
-        $("listo-archivo").textContent = e.cantidad > 1
-          ? `${contarVideos(e.cantidad)} guardados` + (e.incompleta ? " (algunos no se pudieron descargar)" : "")
-          : nombreArchivo(e.archivo);
+        const hayFotos = Number(e.fotos) > 0;
+        const soloFotos = hayFotos && !Number(e.videos);
+        $("reproducir-texto").textContent = soloFotos ? "Ver" : "Reproducir";
+        $("listo-archivo").textContent = hayFotos && e.cantidad >= 1
+          ? textoGuardados(e.fotos, e.videos) + (e.incompleta ? " (algunas no se pudieron descargar)" : "")
+          : e.cantidad > 1
+            ? `${contarVideos(e.cantidad)} guardados` + (e.incompleta ? " (algunos no se pudieron descargar)" : "")
+            : nombreArchivo(e.archivo);
         $("listo-archivo").title = $("listo-archivo").textContent;
         $("panel-listo").hidden = false;
         celebrar();
@@ -471,6 +528,8 @@ async function iniciar() {
   $("carpeta").title = info.carpeta;
   const radio = document.querySelector(`input[name=modo][value=${info.modo}]`);
   if (radio) radio.checked = true;
+  estado.modoPreferido = modo();
+  habilitarFormatos("video");  // "Imagen" solo aparece cuando el enlace trae fotos
   const chip = document.querySelector(`input[name=calidad][value='${info.calidad || ""}']`);
   if (chip) chip.checked = true;
   const sub = document.querySelector(`input[name=subtitulos][value='${info.subtitulos || "no"}']`);
@@ -534,7 +593,9 @@ $("enlace").addEventListener("input", () => {
   if (!$("enlace").value.trim()) { estado.url = ""; limpiarVista(); mostrarError(""); return; }
   temporizadorEscritura = setTimeout(() => pedirVista($("enlace").value), 700);
 });
-for (const r of document.querySelectorAll("input[name=modo]")) r.addEventListener("change", ajustarCalidades);
+for (const r of document.querySelectorAll("input[name=modo]")) {
+  r.addEventListener("change", () => { estado.modoPreferido = modo(); ajustarCalidades(); });
+}
 $("btn-descargar").addEventListener("click", () => encolar(true));
 $("btn-agregar").addEventListener("click", () => encolar(false));
 $("btn-carpeta").addEventListener("click", async () => {

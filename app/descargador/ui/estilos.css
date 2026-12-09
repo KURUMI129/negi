@@ -183,6 +183,9 @@ input[type=url][aria-invalid=true] { border-bottom-color: var(--peligro); }
 
 /* Formatos */
 .formatos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+/* Tanda 72: según la publicación se ven 1, 2, 3 o 4 formatos; 4 en una fila no caben a 480 px. */
+.formatos[data-visibles="1"] { grid-template-columns: 1fr; }
+.formatos[data-visibles="2"], .formatos[data-visibles="4"] { grid-template-columns: repeat(2, 1fr); }
 .formato input { position: absolute; opacity: 0; pointer-events: none; }
 .formato-caja { height: 100%; display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 8px; row-gap: 2px;
   padding: 12px; border-radius: var(--radio-sm); border: 1px solid var(--borde-fuerte); background: var(--superficie-2); cursor: pointer;
