@@ -14,6 +14,10 @@ $VerFfmpeg = @{ Version = '9.0.2'; Sha256 = '60f467265b1e312373dbcd92200c2618a74
              Licencia = '8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903' }
 $VerDeno = @{ Version = '2.9.8'; Sha256 = 'cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf'
            Licencia = 'f62497fffecc0852960c8d3e6934b9db86d16396e9b604072e923892cae3a588' }
+# Tanda 72.1 (2026-12-09): huella contrastada con el SHA256SUMS del release de Codeberg; la de la licencia, con la
+# del LICENSE que trae la wheel de PyPI. Sin actualizador propio: cambia con cada versión de Negi.
+$VerGalleryDl = @{ Version = '1.32.22'; Sha256 = '93b935caee40296ce1d0a0498bd8cd711d9da77502e7c213bef2db6e1a9655b7'
+                Licencia = '8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643' }
 
 $base = Join-Path $env:LOCALAPPDATA 'DescargadorDeVideos-build'
 $descargas = Join-Path $base 'descargas'
@@ -30,6 +34,14 @@ BajarVerificado "https://github.com/yt-dlp/yt-dlp/releases/download/$($VerYtDlp.
 Copy-Item $ytdlp $herramientas -Force
 $licY = Join-Path $licencias 'yt-dlp-LICENSE.txt'
 BajarVerificado "https://raw.githubusercontent.com/yt-dlp/yt-dlp/$($VerYtDlp.Version)/LICENSE" $licY $VerYtDlp.Licencia
+
+# --- gallery-dl (tanda 72.1: respaldo para las fotos de X, TikTok y Bluesky) ---
+Write-Host "gallery-dl $($VerGalleryDl.Version)"
+$gdl = Join-Path $descargas 'gallery-dl.exe'
+BajarVerificado "https://codeberg.org/mikf/gallery-dl/releases/download/v$($VerGalleryDl.Version)/gallery-dl.exe" $gdl $VerGalleryDl.Sha256
+Copy-Item $gdl $herramientas -Force
+$licG = Join-Path $licencias 'gallery-dl-LICENSE.txt'
+BajarVerificado "https://raw.githubusercontent.com/mikf/gallery-dl/v$($VerGalleryDl.Version)/LICENSE" $licG $VerGalleryDl.Licencia
 
 # --- ffmpeg (gyan.dev essentials) ----------------------------------------
 Write-Host "ffmpeg $($VerFfmpeg.Version)"

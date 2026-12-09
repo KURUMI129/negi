@@ -143,3 +143,32 @@ def test_compilar_no_carga_modulos_de_la_carpeta_actual():
     llamadas = re.findall(r"^\s*& (?:\$py|py -3\.13)\b.*$", texto, re.M)
     assert llamadas and all(" -I " in l or "@pip" in l for l in llamadas), llamadas
     assert re.search(r"\$pip = @\('-I', '-m', 'pip'", texto)
+
+
+# ---- Tanda 72.1: gallery-dl como respaldo de fotos ----
+
+HUELLA_GALLERYDL = "93b935caee40296ce1d0a0498bd8cd711d9da77502e7c213bef2db6e1a9655b7"
+HUELLA_LICENCIA_GALLERYDL = "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+
+
+def test_gallerydl_con_huella_fija():
+    texto = _leer(EMPAQUETADO / "binarios.ps1")
+    assert "'1.32.22'" in texto
+    assert f"'{HUELLA_GALLERYDL}'" in texto and f"'{HUELLA_LICENCIA_GALLERYDL}'" in texto
+    assert re.search(r"BajarVerificado \"https://codeberg\.org/mikf/gallery-dl/releases/download/v\$\(\$VerGalleryDl"
+                     r"\.Version\)/gallery-dl\.exe\"", texto)
+    assert "gallery-dl-LICENSE.txt" in texto
+
+
+def test_creditos_gallerydl():
+    for archivo in (RAIZ / "app" / "descargador" / "ui" / "index.html", RAIZ / "README.md"):
+        texto = _leer(archivo)
+        assert "gallery-dl" in texto and "GPL-2.0" in texto, archivo.name
+
+
+def test_gallerydl_nunca_con_actualizar():
+    # Sin actualizador propio en esta tanda: gallery-dl se actualiza con cada versión de Negi.
+    for py in (RAIZ / "app" / "descargador").glob("*.py"):
+        texto = _leer(py)
+        if "gallery" in texto:
+            assert '"-U"' not in texto and '"--update"' not in texto, py.name
