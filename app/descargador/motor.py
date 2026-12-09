@@ -244,7 +244,7 @@ def _correr(comando: list[str], timeout: float) -> subprocess.CompletedProcess:
         try:
             p.communicate(timeout=10)
         except subprocess.TimeoutExpired:
-            log.warning("yt-dlp %s no terminó ni después de cerrarlo", args[:1])
+            log.warning("%s no terminó ni después de cerrarlo", Path(comando[0]).name)
         raise
     finally:
         with _candado_vivos:
@@ -284,7 +284,7 @@ def vista_previa(url: str) -> dict:
     try:
         return _vista_ytdlp(url)
     except ErrorDescarga:
-        # Tanda 72.1: en X, TikTok y Bluesky, si yt-dlp no puede, gallery-dl dice cuántas fotos hay (sin bajarlas).
+        # Tanda 72.1: en X y TikTok, si yt-dlp no puede, gallery-dl dice cuántas fotos hay (sin bajarlas).
         if respaldo.usa_respaldo(url) and (ficha := _ficha_respaldo(url, ESPERA_VISTA)):
             return resumen_respaldo(ficha)
         raise
@@ -505,7 +505,7 @@ class Descarga:
 
     def _trabajar_sin_red_de_seguridad(self) -> None:
         suelta = not self.lista and not self.recorte
-        # Tanda 72.1: gallery-dl es el respaldo de yt-dlp para las fotos de X, TikTok y Bluesky.
+        # Tanda 72.1: gallery-dl es el respaldo de yt-dlp para las fotos de X y TikTok.
         con_respaldo = suelta and respaldo.usa_respaldo(self.url)
         camino_a = suelta and imagenes.puede_tener_imagenes(self.url)
         if camino_a:
@@ -520,7 +520,7 @@ class Descarga:
                 self._final([], "", -1, False)
                 return
         elif con_respaldo and self.modo == "imagen":
-            self._respaldo()  # X y Bluesky: yt-dlp nunca da sus fotos; con «Imagen» siempre avisa el final
+            self._respaldo()  # X: yt-dlp nunca da sus fotos; con «Imagen» siempre avisa el final
             return
         if self.modo == "imagen":  # sin fotos que guardar: yt-dlp no sabe qué es «imagen» (revisión H1)
             self._final_publicacion([], 0, 0, -1, SIN_IMAGEN)
@@ -532,7 +532,7 @@ class Descarga:
             # Los subtítulos fallaron (p. ej. YouTube limita con error 429): se baja el video igual, sin ellos.
             self.subtitulos, sin_subtitulos = "no", True
             archivos, ultimo_error, codigo = self._intento()
-        # X y Bluesky con video o MP3: solo si yt-dlp no guardó nada se prueba si la publicación era de fotos.
+        # X con video: solo si yt-dlp no guardó nada se prueba si la publicación era de fotos.
         if (con_respaldo and not camino_a and not archivos and not self.cancelada and not self._motivo_parada
                 and self._respaldo()):
             return
@@ -692,12 +692,16 @@ class Descarga:
     def _respaldo(self) -> bool:
         """Baja las fotos con gallery-dl en la carpeta temporal y guarda solo las imágenes de verdad. Devuelve True si
         ya avisó el final; False si no hubo fotos y el modo no es «Imagen» (entonces sigue yt-dlp como siempre)."""
+        if self.modo == "mp3":
+            return False  # quien pide MP3 no recibe fotos: sigue yt-dlp con su error de siempre
         gdl = self._temporal / "gdl"
         try:
             self._temporal.mkdir(parents=True, exist_ok=True)
             arranco, salida = self._correr_gdl(respaldo.argumentos(self.url, self._temporal, ficha=True),
                                                ESPERA_FICHA, capturar=True)
             ficha = respaldo.leer_ficha(salida.decode("utf-8", "replace")) if arranco is not None else None
+            if ficha is None and self.modo != "imagen":
+                return False  # un tuit de video: gallery-dl bajaría el mp4 entero solo para tirarlo
             cortes: list[str] = []
             codigo = None
             if not self.cancelada and arranco is not None:
@@ -855,7 +859,7 @@ def _tamano_carpeta(carpeta: Path) -> int:
 
 
 def _id_del_enlace(url: str) -> str:
-    """Último tramo de la ruta del enlace: el id del tuit, de la publicación de TikTok o de la de Bluesky."""
+    """Último tramo de la ruta del enlace: el id del tuit o de la publicación de TikTok."""
     try:
         ruta = urllib.parse.urlsplit(url).path
     except ValueError:

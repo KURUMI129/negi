@@ -42,7 +42,7 @@ Descarga solo contenido que tengas derecho a guardar.
 - Incluye sin modificar [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense),
   [ffmpeg](https://ffmpeg.org) (GPL, compilación de [gyan.dev](https://www.gyan.dev/ffmpeg/builds/);
   código fuente en ffmpeg.org) y [deno](https://deno.com) (MIT).
-- Para las fotos de X, TikTok y Bluesky que yt-dlp no puede bajar, incluye sin modificar
+- Para las fotos de X y TikTok que yt-dlp no puede bajar, incluye sin modificar
   [gallery-dl](https://github.com/mikf/gallery-dl) (GPL-2.0-only). En Android va con sus dependencias:
   requests (Apache-2.0), urllib3 (MIT), certifi (MPL-2.0), charset_normalizer (MIT) e idna (BSD-3-Clause).
 - La versión de Android usa [youtubedl-android](https://github.com/yausername/youtubedl-android) (GPL-3.0):

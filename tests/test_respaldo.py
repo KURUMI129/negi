@@ -15,7 +15,7 @@ PROHIBIDAS = {"--cookies", "--cookies-from-browser", "--filter", "--exec", "-o",
 
 
 @pytest.mark.parametrize("url", ["https://x.com/a/status/1", "https://mobile.twitter.com/a/status/1",
-                                 "https://www.tiktok.com/@a/photo/7", "https://bsky.app/profile/a/post/b",
+                                 "https://www.tiktok.com/@a/photo/7",
                                  "https://X.COM./a/status/1"])
 def test_usa_respaldo_sitios(url):
     assert usa_respaldo(url)
@@ -116,3 +116,41 @@ def test_elegir_imagenes_tope(tmp_path):
 
 def test_elegir_imagenes_sin_carpeta(tmp_path):
     assert elegir_imagenes(tmp_path / "no-existe") == []
+
+
+# --- revisión final de la 72.1 ----------------------------------------------------------
+@pytest.mark.parametrize("url", ["https://x.com/a/status/1/photo/1", "https://twitter.com/i/web/status/1",
+                                 "https://www.tiktok.com/@a/video/7", "https://vt.tiktok.com/ZSabc12/",
+                                 "https://www.tiktok.com/t/ZTabc/"])
+def test_usa_respaldo_enlaces_de_una_publicacion(url):
+    assert usa_respaldo(url)
+
+
+@pytest.mark.parametrize("url", ["https://x.com/nasa", "https://x.com/nasa/media", "https://x.com/search?q=gato",
+                                 "https://x.com/i/status/abc", "https://www.tiktok.com/@a",
+                                 "https://bsky.app/profile/a", "https://bsky.app/profile/a/post/b/likes"])
+def test_usa_respaldo_no_con_perfiles_ni_busquedas(url):
+    """Un perfil bajaría hasta 50 fotos de tuits distintos y sus nombres {num} chocarían entre sí."""
+    assert not usa_respaldo(url)
+
+
+def test_elegir_imagenes_ignora_partes_a_medio_bajar(tmp_path):
+    """gallery-dl baja a «NN.ext.part» y renombra al terminar: un corte deja la parte con cabecera buena."""
+    (tmp_path / "01.jpg").write_bytes(jpeg(10, 10))
+    (tmp_path / "02.jpg.part").write_bytes(jpeg(10, 10))
+    (tmp_path / "foto.jpg").write_bytes(jpeg(10, 10))
+    assert elegir_imagenes(tmp_path) == [(tmp_path / "01.jpg", "jpg")]
+
+
+@pytest.mark.parametrize("url", ["https://bsky.app/profile/a.bsky.social/post/3k", "https://bsky.app/profile/a/post/b"])
+def test_usa_respaldo_no_con_bluesky(url):
+    """gallery-dl baja las fotos de Bluesky del servidor que declara el autor (su documento DID), sin validarlo:
+    podría ser una IP de la red local. Hasta bajarlas con el cliente blindado de Negi, Bluesky no usa el respaldo."""
+    assert not usa_respaldo(url)
+
+
+@pytest.mark.parametrize("url", ["r://x.com/a/status/1", "ftp://x.com/a/status/1", "file://x.com/a/status/1",
+                                 "//x.com/a/status/1", "x.com/a/status/1"])
+def test_usa_respaldo_solo_http(url):
+    """«r://» activa el extractor recursivo de gallery-dl, que sigue cualquier enlace de la página."""
+    assert not usa_respaldo(url)

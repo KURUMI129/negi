@@ -310,3 +310,56 @@ def test_x_en_maxima_no_pide_ficha_a_ytdlp(entorno, gdl):
     assert entorno.descargar(TUIT, "max")[-1]["tipo"] == "listo"
     assert not any("-J" in a for a in entorno.llamadas())  # el video de X va directo, como antes de la 72.1
     assert gdl.llamadas() == []
+
+
+# --- revisión final de la 72.1 ----------------------------------------------------------
+def test_correr_que_no_cierra_ni_matandolo_da_timeout(monkeypatch):
+    """Antes salía NameError («args») y la vista previa reventaba con un error sin traducir."""
+    class Terco:
+        args = ["gallery-dl.exe"]
+        pid = 1234
+        returncode = None
+
+        def __init__(self, *a, **k):
+            pass
+
+        def communicate(self, timeout=None):
+            raise subprocess.TimeoutExpired("gallery-dl.exe", timeout)
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(motor.subprocess, "Popen", Terco)
+    monkeypatch.setattr(motor, "_matar_arbol", lambda pid: None)
+    with pytest.raises(subprocess.TimeoutExpired):
+        motor._correr(["gallery-dl.exe", "-j"], 0.01)
+
+
+def test_respaldo_en_mp3_no_guarda_fotos(entorno, gdl, monkeypatch):
+    """Quien pide MP3 no recibe JPG con un «listo»: sigue el error de yt-dlp como antes de la 72.1."""
+    monkeypatch.setattr(motor.Descarga, "_intento", lambda self, *a, **k: ([], "ERROR: Unsupported URL", 1))
+    gdl.archivos(("01.jpg", jpeg(10, 10)))
+    fin = entorno.descargar(TUIT, "mp3")[-1]
+    assert fin == {"tipo": "error", "texto": motor.mensaje_amigable("ERROR: Unsupported URL")}
+    assert gdl.llamadas() == []
+    assert [p for p in entorno.carpeta.rglob("*") if p.is_file()] == []
+
+
+def test_respaldo_en_mp3_con_tiktok_de_fotos_no_guarda_fotos(entorno, gdl, monkeypatch):
+    monkeypatch.setenv("NEGI_J_CODIGO", "1")
+    gdl.archivos(("01.jpg", jpeg(10, 10)))
+    entorno.descargar("https://www.tiktok.com/@a/photo/754", "mp3")  # el yt-dlp falso «baja» su audio
+    assert gdl.llamadas() == []
+    assert list(entorno.carpeta.rglob("*.jpg")) == []
+
+
+def test_respaldo_sin_ficha_de_fotos_en_maxima_no_baja_con_gallery_dl(entorno, gdl, monkeypatch, tmp_path):
+    """Un tuit de video: -j no trae fotos y gallery-dl bajaría el mp4 entero para tirarlo."""
+    monkeypatch.setattr(motor.Descarga, "_intento", lambda self, *a, **k: ([], "ERROR: Private video", 1))
+    vacia = tmp_path / "gdl-vacia.json"
+    vacia.write_text("[]", encoding="utf-8")
+    monkeypatch.setenv("NEGI_GDL_FICHA", str(vacia))
+    gdl.archivos(("01.jpg", jpeg(10, 10)))
+    fin = entorno.descargar(TUIT, "max")[-1]
+    assert fin == {"tipo": "error", "texto": motor.mensaje_amigable("ERROR: Private video")}
+    assert not any("-D" in a for a in gdl.llamadas())

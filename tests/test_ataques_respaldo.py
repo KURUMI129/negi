@@ -154,9 +154,9 @@ def test_ataque_mas_de_50(entorno, gdl):  # noqa: F811
 
 
 @pytest.mark.parametrize("nombre", ["con.jpg", "a‮gpj.exe", "..jpg", "sin-extension", " .jpg"])
-def test_ataque_nombres_raros_no_importan(entorno, gdl, nombre):  # noqa: F811
+def test_ataque_nombres_raros_se_ignoran(entorno, gdl, nombre):  # noqa: F811
+    """Solo vale el nombre que Negi le impone a gallery-dl (NN.ext); lo demás no se guarda ni con el nombre de Negi."""
     entorno.usar_ficha(datos=TUIT_SIN_FORMATOS)
     gdl.archivos((nombre, jpeg(10, 10)))
-    listo = entorno.descargar(TUIT, "imagen")[-1]
-    assert listo["tipo"] == "listo"
-    assert Path(listo["archivo"]) == entorno.carpeta / "hola [99].jpg"  # el nombre lo pone Negi
+    assert entorno.descargar(TUIT, "imagen")[-1] == {"tipo": "error", "texto": motor.SIN_IMAGEN}
+    assert [q for q in entorno.carpeta.rglob("*") if q.is_file()] == []
