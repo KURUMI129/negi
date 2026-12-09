@@ -143,6 +143,170 @@ def test_vista_previa_respaldo_con_el_programa_que_no_existe(monkeypatch, tmp_pa
         motor.vista_previa(TUIT)
 
 
+@pytest.mark.gdl_real
 def test_comando_gdl_usa_el_programa_empaquetado(monkeypatch, tmp_path):
     monkeypatch.setattr(motor.rutas, "dir_herramientas", lambda: tmp_path)
     assert motor._comando_gdl(["--", TUIT]) == [str(tmp_path / "gallery-dl.exe"), "--", TUIT]
+
+
+# --- descarga ------------------------------------------------------------------------
+TUIT_SIN_FORMATOS = {"id": "99", "title": "t", "extractor_key": "Twitter", "formats": []}
+
+
+def _sin_ytdlp_descarga(entorno):
+    return [a for a in entorno.llamadas() if "-J" not in a] == []
+
+
+def _temporales_negi(carpeta: Path) -> list[Path]:
+    return [p for p in carpeta.rglob(".negi-temporal-*")]
+
+
+def test_respaldo_guarda_las_fotos(entorno, gdl):
+    entorno.usar_ficha(datos=TUIT_SIN_FORMATOS)
+    gdl.archivos(("01.jpg", jpeg(100, 80)), ("02.jpg", jpeg(30, 20)))
+    listo = entorno.descargar(TUIT, "imagen")[-1]
+    assert listo["tipo"] == "listo" and (listo["fotos"], listo["videos"], listo["incompleta"]) == (2, 0, False)
+    sub = entorno.carpeta / "hola [99]"
+    assert sorted(p.name for p in sub.iterdir()) == ["01 [99].jpg", "02 [99].jpg"]
+    assert (sub / "01 [99].jpg").read_bytes() == jpeg(100, 80)
+    assert _sin_ytdlp_descarga(entorno) and _temporales_negi(entorno.carpeta) == []
+    bajada = [a for a in gdl.llamadas() if "-D" in a][0]
+    assert bajada[-2:] == ["--", TUIT] and "--config-ignore" in bajada
+
+
+def test_respaldo_una_foto_sin_subcarpeta(entorno, gdl):
+    entorno.usar_ficha(datos=TUIT_SIN_FORMATOS)
+    gdl.archivos(("01.jpg", jpeg(10, 10)))
+    listo = entorno.descargar(TUIT, "imagen")[-1]
+    assert Path(listo["archivo"]) == entorno.carpeta / "hola [99].jpg"
+
+
+def test_respaldo_sin_ficha_usa_el_id_del_enlace(entorno, gdl, monkeypatch, tmp_path):
+    monkeypatch.setenv("NEGI_J_CODIGO", "1")  # yt-dlp no da ficha
+    vacia = tmp_path / "gdl-vacia.json"
+    vacia.write_text("[]", encoding="utf-8")
+    monkeypatch.setenv("NEGI_GDL_FICHA", str(vacia))  # gallery-dl -j tampoco
+    gdl.archivos(("01.jpg", jpeg(10, 10)))
+    listo = entorno.descargar("https://www.tiktok.com/@a/photo/754", "imagen")[-1]
+    assert Path(listo["archivo"]) == entorno.carpeta / "Imagen [754].jpg"
+
+
+def test_respaldo_descarta_lo_que_no_es_imagen(entorno, gdl):
+    entorno.usar_ficha(datos=TUIT_SIN_FORMATOS)
+    gdl.archivos(("01.mp4", b"\0\0\0\x18ftypmp42" + b"\0" * 64), ("02.jpg", b"<html>no</html>"),
+                 ("03.jpg", b"MZ\x90\0" + b"\0" * 60))
+    fin = entorno.descargar(TUIT, "imagen")[-1]
+    assert fin == {"tipo": "error", "texto": motor.SIN_IMAGEN}
+    assert [p for p in entorno.carpeta.rglob("*") if p.is_file()] == []
+
+
+def test_respaldo_que_falla_en_imagen_da_error_claro(entorno, gdl, monkeypatch):
+    entorno.usar_ficha(datos=TUIT_SIN_FORMATOS)
+    monkeypatch.setenv("NEGI_GDL_CODIGO", "4")
+    fin = entorno.descargar(TUIT, "imagen")[-1]
+    assert fin == {"tipo": "error", "texto": motor.FALLO_RESPALDO}
+    assert _sin_ytdlp_descarga(entorno)
+
+
+def test_respaldo_no_entra_si_la_ficha_trae_video(entorno, gdl):
+    entorno.usar_ficha(datos={"id": "99", "title": "t", "extractor_key": "Twitter",
+                              "formats": [{"format_id": "h264", "vcodec": "avc1"}]})
+    assert entorno.descargar(TUIT, "mp4")[-1]["tipo"] == "listo"
+    assert gdl.llamadas() == []
+
+
+def test_respaldo_en_maxima_sin_fotos_sigue_con_ytdlp(entorno, gdl, monkeypatch):
+    entorno.usar_ficha(datos=TUIT_SIN_FORMATOS)
+    monkeypatch.setenv("NEGI_GDL_CODIGO", "1")
+    assert entorno.descargar(TUIT, "max")[-1]["tipo"] == "listo"  # el yt-dlp falso baja «el video»
+    assert not _sin_ytdlp_descarga(entorno)
+    assert _temporales_negi(entorno.carpeta) == []
+
+
+def test_respaldo_codigo_malo_con_fotos_es_incompleta(entorno, gdl, monkeypatch):
+    entorno.usar_ficha(datos=TUIT_SIN_FORMATOS)
+    gdl.archivos(("01.jpg", jpeg(10, 10)))
+    monkeypatch.setenv("NEGI_GDL_CODIGO", "1")
+    listo = entorno.descargar(TUIT, "imagen")[-1]
+    assert listo["tipo"] == "listo" and listo["fotos"] == 1 and listo["incompleta"] is True
+
+
+def test_respaldo_fuera_de_la_lista_no_se_usa(entorno, gdl, monkeypatch):
+    monkeypatch.setenv("NEGI_J_CODIGO", "1")
+    entorno.usar_ficha("ig_foto.json")
+    assert entorno.descargar("https://www.instagram.com/p/x/", "imagen")[-1]["tipo"] == "error"
+    assert gdl.llamadas() == []
+
+
+def test_respaldo_goteando_se_corta_al_plazo(entorno, gdl, monkeypatch):
+    entorno.usar_ficha(datos=TUIT_SIN_FORMATOS)
+    gdl.archivos(("01.jpg", jpeg(10, 10)))
+    monkeypatch.setenv("NEGI_GDL_COLGAR", "1")
+    monkeypatch.setattr(motor, "PLAZO_PUBLICACION", 1.5)
+    listo = entorno.descargar(TUIT, "imagen", timeout=30)[-1]
+    assert listo["tipo"] == "listo" and listo["fotos"] == 1 and listo["incompleta"] is True
+    assert _temporales_negi(entorno.carpeta) == []
+
+
+def test_respaldo_se_corta_en_su_tope_total(entorno, gdl, monkeypatch):
+    entorno.usar_ficha(datos=TUIT_SIN_FORMATOS)
+    gdl.archivos(("01.jpg", jpeg(10, 10)))
+    monkeypatch.setenv("NEGI_GDL_COLGAR", "1")
+    monkeypatch.setattr(motor, "TOPE_PUBLICACION", 5)
+    listo = entorno.descargar(TUIT, "imagen", timeout=30)[-1]
+    assert listo["tipo"] == "listo" and listo["incompleta"] is True
+
+
+def test_respaldo_cancelado_no_deja_nada(entorno, gdl, monkeypatch):
+    entorno.usar_ficha(datos=TUIT_SIN_FORMATOS)
+    gdl.archivos(("01.jpg", jpeg(10, 10)))
+    monkeypatch.setenv("NEGI_GDL_COLGAR", "1")
+    eventos, fin = [], motor.threading.Event()
+
+    def al(ev):
+        eventos.append(ev)
+        if ev["tipo"] in ("listo", "error", "cancelado"):
+            fin.set()
+
+    d = motor.Descarga(TUIT, "imagen", str(entorno.carpeta), al)
+    d.iniciar()
+    for _ in range(200):  # espera a que gallery-dl esté bajando (llamada con -D)
+        if any("-D" in a for a in gdl.llamadas()) and d.proceso is not None:
+            break
+        motor.time.sleep(0.05)
+    pid = d.proceso.pid
+    d.cancelar()
+    assert fin.wait(20)
+    assert eventos[-1] == {"tipo": "cancelado"}
+    assert _temporales_negi(entorno.carpeta) == []
+    assert [p for p in entorno.carpeta.rglob("*") if p.is_file()] == []
+    vivo = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
+    assert str(pid) not in vivo
+
+
+def test_respaldo_en_maxima_si_ytdlp_falla_y_hay_fotos(entorno, gdl, monkeypatch):
+    """X con «Máxima calidad»: yt-dlp no guarda nada y gallery-dl sí trae la foto: se guarda la foto."""
+    monkeypatch.setattr(motor.Descarga, "_intento", lambda self, *a, **k: ([], "ERROR: Unsupported URL", 1))
+    gdl.archivos(("01.jpg", jpeg(10, 10)))
+    listo = entorno.descargar(TUIT, "max")[-1]
+    assert listo["tipo"] == "listo" and listo["fotos"] == 1
+
+
+def test_respaldo_en_maxima_si_ytdlp_falla_sin_fotos_da_el_error_de_ytdlp(entorno, gdl, monkeypatch):
+    monkeypatch.setattr(motor.Descarga, "_intento", lambda self, *a, **k: ([], "ERROR: Private video", 1))
+    monkeypatch.setenv("NEGI_GDL_CODIGO", "1")
+    fin = entorno.descargar(TUIT, "max")[-1]
+    assert fin == {"tipo": "error", "texto": motor.mensaje_amigable("ERROR: Private video")}
+
+
+def test_x_en_imagen_no_pide_ficha_a_ytdlp(entorno, gdl):
+    gdl.archivos(("01.jpg", jpeg(10, 10)))
+    assert entorno.descargar(TUIT, "imagen")[-1]["tipo"] == "listo"
+    assert entorno.llamadas() == []  # yt-dlp nunca da las fotos de X: ni ficha
+
+
+def test_x_en_maxima_no_pide_ficha_a_ytdlp(entorno, gdl):
+    entorno.usar_ficha(datos=TUIT_SIN_FORMATOS)
+    assert entorno.descargar(TUIT, "max")[-1]["tipo"] == "listo"
+    assert not any("-J" in a for a in entorno.llamadas())  # el video de X va directo, como antes de la 72.1
+    assert gdl.llamadas() == []

@@ -172,5 +172,8 @@ def test_gallerydl_nunca_con_actualizar():
     assert '"-U"' not in _leer(RAIZ / "app" / "descargador" / "respaldo.py")
     assert '"--update"' not in _leer(RAIZ / "app" / "descargador" / "respaldo.py")
     for py in (RAIZ / "app" / "descargador").glob("*.py"):
-        for llamada in re.findall(r"_comando_gdl\((.*)", _leer(py)):
-            assert llamada.startswith(("respaldo.argumentos(", "args: list")), (py.name, llamada)
+        texto = _leer(py)
+        for llamada in re.findall(r"_comando_gdl\((.*)", texto):  # la definición y _correr_gdl pasan «args»
+            assert llamada.startswith(("respaldo.argumentos(", "args: list", "args)")), (py.name, llamada)
+        for llamada in re.findall(r"self\._correr_gdl\((.*)", texto):
+            assert llamada.startswith("respaldo.argumentos("), (py.name, llamada)

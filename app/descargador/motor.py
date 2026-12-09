@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Callable
 
@@ -366,6 +367,9 @@ FALLARON_IMAGENES = "No se pudo guardar ninguna imagen de la publicación. Inté
 RESERVA_CARRUSEL = 1 + 2 + 3 + imagenes.MAX_ID + 5 + 5
 RESERVA_REPETIDO = 5  # « (n)» si ya existe
 SIN_IMAGEN = "Este enlace no tiene fotos para guardar como Imagen. Elige Máxima calidad, MP4 o MP3."
+FALLO_RESPALDO = ("No se pudieron bajar las fotos de esta publicación. Puede ser privada o pedir iniciar sesión. "
+                  "Inténtalo de nuevo más tarde.")
+VUELTA_RESPALDO = 0.5  # segundos: cada cuánto mira el vigía de gallery-dl si toca cortar
 # Revisión de seguridad L3: el id se acota como en Android (RESERVA_CARRUSEL ya supone 64).
 PLANTILLA_CARRUSEL = "%(playlist_index)02d [%(id).64B].%(ext)s"
 ESPERA_FICHA = 60  # segundos para que yt-dlp describa la publicación
@@ -500,14 +504,24 @@ class Descarga:
             self._final_publicacion([], 0, 0, -1, str(e) or "Error inesperado")
 
     def _trabajar_sin_red_de_seguridad(self) -> None:
-        if imagenes.puede_tener_imagenes(self.url) and not self.lista and not self.recorte:
+        suelta = not self.lista and not self.recorte
+        # Tanda 72.1: gallery-dl es el respaldo de yt-dlp para las fotos de X, TikTok y Bluesky.
+        con_respaldo = suelta and respaldo.usa_respaldo(self.url)
+        camino_a = suelta and imagenes.puede_tener_imagenes(self.url)
+        if camino_a:
             publicacion = self._pedir_publicacion()
+            sin_nada = publicacion is None or publicacion.tipo == "sin_formatos"
+            if sin_nada and con_respaldo and not self.cancelada and self._respaldo():
+                return  # TikTok: yt-dlp no da las fotos de /photo/
             if publicacion is not None and publicacion.tipo != "video":
                 self._publicacion(publicacion)
                 return
             if self.cancelada:
                 self._final([], "", -1, False)
                 return
+        elif con_respaldo and self.modo == "imagen":
+            self._respaldo()  # X y Bluesky: yt-dlp nunca da sus fotos; con «Imagen» siempre avisa el final
+            return
         if self.modo == "imagen":  # sin fotos que guardar: yt-dlp no sabe qué es «imagen» (revisión H1)
             self._final_publicacion([], 0, 0, -1, SIN_IMAGEN)
             return
@@ -518,6 +532,10 @@ class Descarga:
             # Los subtítulos fallaron (p. ej. YouTube limita con error 429): se baja el video igual, sin ellos.
             self.subtitulos, sin_subtitulos = "no", True
             archivos, ultimo_error, codigo = self._intento()
+        # X y Bluesky con video o MP3: solo si yt-dlp no guardó nada se prueba si la publicación era de fotos.
+        if (con_respaldo and not camino_a and not archivos and not self.cancelada and not self._motivo_parada
+                and self._respaldo()):
+            return
         self._final(archivos, ultimo_error, codigo, sin_subtitulos)
 
     def _intento(self, modo: str | None = None, destino: Path | None = None, items: str | None = None,
@@ -670,6 +688,115 @@ class Descarga:
                             "parte": "imagen"})
         return guardadas, fallidas
 
+    # --- tanda 72.1: respaldo con gallery-dl -------------------------------------------
+    def _respaldo(self) -> bool:
+        """Baja las fotos con gallery-dl en la carpeta temporal y guarda solo las imágenes de verdad. Devuelve True si
+        ya avisó el final; False si no hubo fotos y el modo no es «Imagen» (entonces sigue yt-dlp como siempre)."""
+        gdl = self._temporal / "gdl"
+        try:
+            self._temporal.mkdir(parents=True, exist_ok=True)
+            arranco, salida = self._correr_gdl(respaldo.argumentos(self.url, self._temporal, ficha=True),
+                                               ESPERA_FICHA, capturar=True)
+            ficha = respaldo.leer_ficha(salida.decode("utf-8", "replace")) if arranco is not None else None
+            cortes: list[str] = []
+            codigo = None
+            if not self.cancelada and arranco is not None:
+                codigo, _ = self._correr_gdl(respaldo.argumentos(self.url, self._temporal, ficha=False),
+                                             PLAZO_PUBLICACION, capturar=False, carpeta=gdl, cortes=cortes)
+            elegidas = [] if self.cancelada else respaldo.elegir_imagenes(gdl)
+            if not elegidas and not self.cancelada and self.modo != "imagen" and not self._motivo_parada:
+                return False
+            titulo = ficha.titulo if ficha else ""
+            ident = (ficha.id if ficha else "") or _id_del_enlace(self.url)
+            guardadas, fallidas = self._guardar_respaldo(elegidas, titulo, ident)
+            fallidas += len(cortes)
+            error = "" if elegidas else (SIN_IMAGEN if codigo == 0 else FALLO_RESPALDO)
+            self._final_publicacion(guardadas, len(guardadas), fallidas, 0 if codigo is None else codigo, error)
+            return True
+        finally:
+            shutil.rmtree(gdl, ignore_errors=True)  # si sigue yt-dlp, que empiece con la carpeta temporal limpia
+            try:
+                (self._temporal / "gdl-cache.sqlite3").unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _correr_gdl(self, args: list[str], plazo: float, *, capturar: bool, carpeta: Path | None = None,
+                    cortes: list[str] | None = None) -> tuple[int | None, bytes]:
+        """Corre gallery-dl como el proceso de esta descarga («Cancelar» lo mata) con un vigía de plazo, tope total
+        y disco. Devuelve (código, salida); código None si no pudo arrancar."""
+        parar = threading.Event()
+        try:
+            self.proceso = subprocess.Popen(
+                _comando_gdl(args), stdout=subprocess.PIPE if capturar else subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, creationflags=SIN_VENTANA, env=_entorno())
+        except (OSError, ValueError) as e:
+            log.warning("No se pudo abrir gallery-dl: %s", e)
+            return None, b""
+        try:
+            if self.cancelada:  # canceló justo mientras arrancaba
+                self.cancelar()
+            vigia = (self.proceso, parar, time.monotonic() + plazo, carpeta, cortes if cortes is not None else [])
+            threading.Thread(target=self._vigilar_respaldo, args=vigia, daemon=True).start()
+            salida, _ = self.proceso.communicate()
+            return self.proceso.returncode, salida or b""
+        finally:
+            parar.set()
+            self.proceso = None
+
+    def _vigilar_respaldo(self, proceso: subprocess.Popen, parar: threading.Event, limite: float,
+                          carpeta: Path | None, cortes: list[str]) -> None:
+        """Plazo total y tope total por publicación (como el camino A) y margen de disco: si toca, mata el árbol."""
+        while not parar.wait(VUELTA_RESPALDO):
+            if proceso.poll() is not None:
+                return
+            motivo = None
+            if time.monotonic() >= limite:
+                cortes.append("plazo")
+            elif carpeta is not None and _tamano_carpeta(carpeta) >= TOPE_PUBLICACION:
+                cortes.append("tope")
+            elif _espacio_libre(self.carpeta) < MARGEN_DISCO:
+                motivo = "disco"
+            else:
+                continue
+            log.warning("gallery-dl se detuvo: %s", motivo or cortes[-1])
+            self._detener(proceso, motivo)
+            return
+
+    def _guardar_respaldo(self, elegidas: list[tuple[Path, str]], titulo: str, ident: str) -> tuple[list[str], int]:
+        """Mismo guardado que el camino A: 2 o más fotos van a una subcarpeta; Negi pone cada nombre."""
+        if not elegidas:
+            return [], 0
+        varios = len(elegidas) >= 2
+        destino = Path(self.carpeta)
+        if varios:
+            sub = imagenes.recortar_para_ruta(destino, imagenes.nombre_seguro(titulo, ident), reserva=RESERVA_CARRUSEL)
+            destino = imagenes.destino_libre(destino, sub)
+        guardadas: list[str] = []
+        fallidas = 0
+        try:
+            for n, (archivo, ext) in enumerate(elegidas, start=1):
+                if self.cancelada:
+                    break
+                nombre = (imagenes.nombre_seguro(f"{n:02d}", ident, ext) if varios
+                          else imagenes.nombre_seguro(titulo, ident, ext))
+                try:
+                    nombre = imagenes.recortar_para_ruta(destino, nombre, reserva=RESERVA_REPETIDO)
+                    destino.mkdir(parents=True, exist_ok=True)
+                    guardadas.append(str(self._mover_sin_pisar(archivo, destino, nombre)))
+                except OSError as e:
+                    fallidas += 1
+                    log.warning("Una foto del respaldo no se guardó: %s", e)
+                    continue
+                self.al_evento({"tipo": "progreso", "pct": round(n / len(elegidas) * 100, 1), "vel": "", "eta": "",
+                                "parte": "imagen"})
+        finally:
+            if varios:
+                try:
+                    destino.rmdir()  # solo si quedó vacía (cancelada o nada guardado): rmdir no borra contenido
+                except OSError:
+                    pass
+        return guardadas, fallidas
+
     @staticmethod
     def _mover_sin_pisar(origen: Path, carpeta: Path, nombre: str) -> Path:
         for _ in range(20):  # otro programa puede crear el mismo nombre entre la consulta y el movimiento
@@ -688,7 +815,7 @@ class Descarga:
                 self.al_evento({"tipo": "cancelado"})
             elif not archivos:
                 texto = (MOTIVOS_PARADA.get(self._motivo_parada or "")
-                         or (error if error in (SIN_NADA, SIN_FOTOS, SIN_IMAGEN) else None)
+                         or (error if error in (SIN_NADA, SIN_FOTOS, SIN_IMAGEN, FALLO_RESPALDO) else None)
                          or (mensaje_amigable(error) if error else None)
                          or (FALLARON_IMAGENES if fallidas else SIN_NADA))
                 self.al_evento({"tipo": "error", "texto": texto})
@@ -718,6 +845,22 @@ class Descarga:
                                 "texto": mensaje_amigable(ultimo_error or f"yt-dlp terminó con código {codigo}")})
         except Exception as e:  # noqa: BLE001 - la interfaz siempre debe recibir un final
             self.al_evento({"tipo": "error", "texto": mensaje_amigable(str(e))})
+
+
+def _tamano_carpeta(carpeta: Path) -> int:
+    try:
+        return sum(p.stat().st_size for p in carpeta.iterdir() if p.is_file())
+    except OSError:
+        return 0
+
+
+def _id_del_enlace(url: str) -> str:
+    """Último tramo de la ruta del enlace: el id del tuit, de la publicación de TikTok o de la de Bluesky."""
+    try:
+        ruta = urllib.parse.urlsplit(url).path
+    except ValueError:
+        return "publicacion"
+    return ruta.rstrip("/").rsplit("/", 1)[-1] or "publicacion"
 
 
 def version_ytdlp() -> str:
