@@ -183,14 +183,14 @@ def test_carrusel_solo_videos_en_modo_imagen_es_error(entorno):
     assert not (entorno.carpeta / "Post by instagram [BQ0eAlwhDrw]").exists()
 
 
-def test_fotos_musica_modo_imagen_guarda_portada_y_mp3(entorno):
+def test_fotos_musica_modo_imagen_guarda_solo_la_imagen(entorno):
+    """Pedido de la usuaria: «Imagen» guarda la pura imagen, sin el audio (la música va con «Solo audio»)."""
     entorno.usar_ficha("tiktok_fotos.json")
     listo = entorno.descargar("https://www.tiktok.com/@a/photo/7253412088251534594", "imagen")[-1]
     nombres = sorted(p.name for p in entorno.carpeta.iterdir() if not p.name.startswith(".negi"))
-    assert nombres == ["Titulo [id].mp3", "fotitos [7253412088251534594].jpg"]
-    musica = [a for a in entorno.llamadas() if "-J" not in a][0]
-    assert "-x" in musica and "--no-playlist" in musica
-    assert listo["tipo"] == "listo" and listo["cantidad"] == 2
+    assert nombres == ["fotitos [7253412088251534594].jpg"]
+    assert [a for a in entorno.llamadas() if "-J" not in a] == []  # yt-dlp no baja ninguna música
+    assert listo["tipo"] == "listo" and listo["cantidad"] == 1 and listo["fotos"] == 1
 
 
 def test_modo_mp3_no_baja_imagenes(entorno):

@@ -535,7 +535,7 @@ class Descarga:
         if pub.tipo == "sin_formatos":
             self._final_publicacion([], 0, 0, 0, SIN_NADA)
             return
-        audio = self.modo in ("imagen", "mp3")
+        audio = self.modo == "mp3"  # «Imagen» guarda la pura imagen; la música solo con «Solo audio»
         fotos = [e for e in pub.elementos if e.tipo != "video" and self.modo != "mp3"]
         con_yt = [e for e in pub.elementos
                   if (e.tipo == "video" and self.modo != "imagen") or (e.tipo == "fotos_musica" and audio)]
