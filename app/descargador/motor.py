@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -252,6 +253,54 @@ def _correr(comando: list[str], timeout: float) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(p.args, p.returncode, salida, error)
 
 
+MAX_SALIDA_GDL = 4 * 1024 * 1024  # «-j» de una publicación (hasta 50 fotos) son unos KB
+
+
+def _vaciar_con_tope(flujo, destino: bytearray, al_pasarse: Callable[[], None]) -> None:
+    """Lee la salida de gallery-dl hasta el final (si nadie la lee, se bloquea). Pasado MAX_SALIDA_GDL deja de guardar
+    y avisa una sola vez: la ficha ya no sirve y hay que cortar."""
+    pasado = False
+    while bloque := flujo.read1(65536):
+        if pasado:
+            continue
+        if len(destino) + len(bloque) > MAX_SALIDA_GDL:
+            pasado = True
+            al_pasarse()
+        else:
+            destino += bloque
+
+
+def _correr_gdl_con_tope(comando: list[str], espera: float) -> tuple[int | None, bytes]:
+    """gallery-dl de la vista previa: (código, salida); código None si tardó demasiado o su salida pasó el tope."""
+    p = subprocess.Popen(comando, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                         creationflags=SIN_VENTANA, env=_entorno())
+    with _candado_vivos:
+        _vivos.add(p)
+    salida: bytearray = bytearray()
+    cortes: list[str] = []
+
+    def pasarse() -> None:
+        cortes.append("salida")
+        _matar_arbol(p.pid)
+
+    lector = threading.Thread(target=_vaciar_con_tope, args=(p.stdout, salida, pasarse), daemon=True)
+    lector.start()
+    try:
+        p.wait(espera)
+    except subprocess.TimeoutExpired:
+        cortes.append("plazo")
+        _matar_arbol(p.pid)
+        try:
+            p.wait(10)
+        except subprocess.TimeoutExpired:
+            log.warning("gallery-dl no terminó ni después de cerrarlo")
+    finally:
+        with _candado_vivos:
+            _vivos.discard(p)
+    lector.join(ESPERA_LECTOR)
+    return (None if cortes else p.returncode), bytes(salida)
+
+
 def _procesos_vivos() -> list[subprocess.Popen]:
     with _candado_vivos:
         return [p for p in _vivos if p.poll() is None]
@@ -284,7 +333,7 @@ def vista_previa(url: str) -> dict:
     try:
         return _vista_ytdlp(url)
     except ErrorDescarga:
-        # Tanda 72.1: en X y TikTok, si yt-dlp no puede, gallery-dl dice cuántas fotos hay (sin bajarlas).
+        # Tanda 72.1: en X, TikTok y Bluesky, si yt-dlp no puede, gallery-dl dice cuántas fotos hay (sin bajarlas).
         if respaldo.usa_respaldo(url) and (ficha := _ficha_respaldo(url, ESPERA_VISTA)):
             return resumen_respaldo(ficha)
         raise
@@ -295,21 +344,26 @@ def _ficha_respaldo(url: str, espera: float) -> respaldo.FichaRespaldo | None:
     tarda demasiado o gallery-dl no está."""
     temporal = Path(tempfile.mkdtemp(prefix=".negi-gdl-"))
     try:
-        r = _correr(_comando_gdl(respaldo.argumentos(url, temporal, ficha=True)), espera)
-    except (subprocess.TimeoutExpired, OSError, ValueError) as e:
+        codigo, salida = _correr_gdl_con_tope(_comando_gdl(respaldo.argumentos(url, temporal)), espera)
+    except (OSError, ValueError) as e:
         log.warning("gallery-dl no dio la ficha: %s", e)
         return None
     finally:
         shutil.rmtree(temporal, ignore_errors=True)
+    if codigo is None:
+        log.warning("gallery-dl no dio la ficha: tardó demasiado o su salida pasó el tope")
+        return None
     # Con varias fotos y una que falla, gallery-dl sale con código ≠ 0 pero la ficha sirve: se mira lo que trae.
-    return respaldo.leer_ficha(r.stdout.decode("utf-8", "replace"))
+    # La miniatura sale de la ficha ya revisada: en Bluesky es el CDN, nunca el servidor que declara el autor.
+    return respaldo.leer_ficha(salida.decode("utf-8", "replace"), url)
 
 
 def resumen_respaldo(ficha: respaldo.FichaRespaldo) -> dict:
     """Mismo resumen que resumen_info, para una publicación que solo gallery-dl entiende: se ofrece solo «Imagen»."""
+    fotos = len(ficha.fotos)
     return {"titulo": ficha.titulo or "Sin título", "canal": "", "duracion": None, "miniatura": ficha.miniatura,
-            "alto_max": None, "es_lista": False, "cantidad": ficha.fotos, "tamano": None, "tipo": "imagen",
-            "fotos": ficha.fotos, "videos": 0}
+            "alto_max": None, "es_lista": False, "cantidad": fotos, "tamano": None, "tipo": "imagen",
+            "fotos": fotos, "videos": 0}
 
 
 def _vista_ytdlp(url: str) -> dict:
@@ -372,6 +426,7 @@ FALLO_RESPALDO = ("No se pudieron bajar las fotos de esta publicación. Puede se
 VUELTA_RESPALDO = 0.5  # segundos: cada cuánto mira el vigía de gallery-dl si toca cortar
 # Revisión de seguridad L3: el id se acota como en Android (RESERVA_CARRUSEL ya supone 64).
 PLANTILLA_CARRUSEL = "%(playlist_index)02d [%(id).64B].%(ext)s"
+ESPERA_LECTOR = 5  # segundos para que el lector de gallery-dl termine de vaciar su salida
 ESPERA_FICHA = 60  # segundos para que yt-dlp describa la publicación
 # Revisión de seguridad M1: tope de las fotos de una publicación entera, además del de cada foto.
 TOPE_PUBLICACION = 300 * 1024 * 1024  # bytes
@@ -415,14 +470,16 @@ class Descarga:
         if self.proceso:
             self._detener(self.proceso)
 
-    def _detener(self, proceso: subprocess.Popen, motivo: str | None = None) -> None:
-        """Mata el árbol de yt-dlp una sola vez y solo si sigue vivo (si ya terminó bien, no cuenta como parada)."""
+    def _detener(self, proceso: subprocess.Popen, motivo: str | None = None) -> bool:
+        """Mata el árbol de yt-dlp una sola vez y solo si sigue vivo (si ya terminó bien, no cuenta como parada).
+        Devuelve True si de verdad lo mató."""
         with self._candado_parada:
             if proceso.poll() is not None:
-                return
+                return False
             if motivo:
                 self._motivo_parada = motivo
             _matar_arbol(proceso.pid)
+            return True
 
     def _limpiar(self) -> None:
         """Borra solo la carpeta temporal de esta descarga: nunca toca archivos de otros programas."""
@@ -505,7 +562,7 @@ class Descarga:
 
     def _trabajar_sin_red_de_seguridad(self) -> None:
         suelta = not self.lista and not self.recorte
-        # Tanda 72.1: gallery-dl es el respaldo de yt-dlp para las fotos de X y TikTok.
+        # Tanda 72.1: gallery-dl es el respaldo de yt-dlp para las fotos de X, TikTok y Bluesky.
         con_respaldo = suelta and respaldo.usa_respaldo(self.url)
         camino_a = suelta and imagenes.puede_tener_imagenes(self.url)
         if camino_a:
@@ -625,11 +682,7 @@ class Descarga:
             self._final_publicacion([], 0, 0, 0, SIN_FOTOS)
             return
         varios = len(pub.elementos) >= 2
-        destino = Path(self.carpeta)
-        if varios:
-            sub = imagenes.recortar_para_ruta(destino, imagenes.nombre_seguro(pub.titulo, pub.id),
-                                              reserva=RESERVA_CARRUSEL)
-            destino = imagenes.destino_libre(destino, sub)
+        destino = self._destino_publicacion(pub, varios)
         guardadas: list[str] = []
         archivos: list[str] = []
         fallidas, codigo, error = 0, 0, ""
@@ -645,12 +698,25 @@ class Descarga:
                 if codigo != 0:
                     fallidas += max(1, len(con_yt) - len(hechos))
         finally:
-            if varios:
-                try:
-                    destino.rmdir()  # solo si quedó vacía (cancelada o nada guardado): rmdir no borra contenido
-                except OSError:
-                    pass
+            self._quitar_si_vacia(destino, varios)
         self._final_publicacion(archivos, len(guardadas), fallidas, codigo, error)
+
+    def _destino_publicacion(self, pub: imagenes.Publicacion, varios: bool) -> Path:
+        """2 o más elementos van a una subcarpeta con nombre libre; uno solo, a la carpeta elegida."""
+        destino = Path(self.carpeta)
+        if not varios:
+            return destino
+        sub = imagenes.recortar_para_ruta(destino, imagenes.nombre_seguro(pub.titulo, pub.id),
+                                          reserva=RESERVA_CARRUSEL)
+        return imagenes.destino_libre(destino, sub)
+
+    @staticmethod
+    def _quitar_si_vacia(destino: Path, varios: bool) -> None:
+        if varios:
+            try:
+                destino.rmdir()  # solo si quedó vacía (cancelada o nada guardado): rmdir no borra contenido
+            except OSError:
+                pass
 
     def _bajar_imagenes(self, pub: imagenes.Publicacion, fotos: list, destino: Path,
                         varios: bool) -> tuple[list[str], int]:
@@ -690,116 +756,94 @@ class Descarga:
 
     # --- tanda 72.1: respaldo con gallery-dl -------------------------------------------
     def _respaldo(self) -> bool:
-        """Baja las fotos con gallery-dl en la carpeta temporal y guarda solo las imágenes de verdad. Devuelve True si
-        ya avisó el final; False si no hubo fotos y el modo no es «Imagen» (entonces sigue yt-dlp como siempre)."""
+        """gallery-dl SOLO describe la publicación («-j»); cada foto la baja red_imagenes como en el camino A (https,
+        IP revisada, nada de red local, tope total, plazo y disco). Devuelve True si ya avisó el final; False si no hubo
+        fotos y el modo no es «Imagen» (entonces sigue yt-dlp con su error de siempre)."""
         if self.modo == "mp3":
             return False  # quien pide MP3 no recibe fotos: sigue yt-dlp con su error de siempre
-        gdl = self._temporal / "gdl"
         try:
             self._temporal.mkdir(parents=True, exist_ok=True)
-            arranco, salida = self._correr_gdl(respaldo.argumentos(self.url, self._temporal, ficha=True),
-                                               ESPERA_FICHA, capturar=True)
-            ficha = respaldo.leer_ficha(salida.decode("utf-8", "replace")) if arranco is not None else None
-            if ficha is None and self.modo != "imagen":
-                return False  # un tuit de video: gallery-dl bajaría el mp4 entero solo para tirarlo
-            cortes: list[str] = []
-            codigo = None
-            if not self.cancelada and arranco is not None:
-                codigo, _ = self._correr_gdl(respaldo.argumentos(self.url, self._temporal, ficha=False),
-                                             PLAZO_PUBLICACION, capturar=False, carpeta=gdl, cortes=cortes)
-            elegidas = [] if self.cancelada else respaldo.elegir_imagenes(gdl)
-            if not elegidas and not self.cancelada and self.modo != "imagen" and not self._motivo_parada:
-                return False
-            titulo = ficha.titulo if ficha else ""
-            ident = (ficha.id if ficha else "") or _id_del_enlace(self.url)
-            guardadas, fallidas = self._guardar_respaldo(elegidas, titulo, ident)
-            fallidas += len(cortes)
-            error = "" if elegidas else (SIN_IMAGEN if codigo == 0 else FALLO_RESPALDO)
-            self._final_publicacion(guardadas, len(guardadas), fallidas, 0 if codigo is None else codigo, error)
-            return True
+            codigo, salida = self._correr_gdl(respaldo.argumentos(self.url, self._temporal), ESPERA_FICHA)
+            ficha = respaldo.leer_ficha(salida.decode("utf-8", "replace"), self.url) if codigo is not None else None
         finally:
-            shutil.rmtree(gdl, ignore_errors=True)  # si sigue yt-dlp, que empiece con la carpeta temporal limpia
-            try:
-                (self._temporal / "gdl-cache.sqlite3").unlink(missing_ok=True)
-            except OSError:
-                pass
+            for sufijo in ("", "-journal", "-wal", "-shm"):  # la caché (pickle) y sus anexos no se reutilizan
+                try:
+                    (self._temporal / f"gdl-cache.sqlite3{sufijo}").unlink(missing_ok=True)
+                except OSError:
+                    pass
+        if self.cancelada:
+            self._final_publicacion([], 0, 0, -1, "")
+            return True
+        if ficha is None or codigo is None:
+            if self.modo != "imagen":
+                # Un tuit de video: nada que bajar aquí. Sigue yt-dlp, que vuelve a mirar el disco con su vigía.
+                self._motivo_parada = None
+                return False
+            self._final_publicacion([], 0, 0, -1 if codigo is None else codigo,
+                                    SIN_IMAGEN if codigo == 0 else FALLO_RESPALDO)
+            return True
+        pub = respaldo.publicacion(ficha if ficha.id else dataclasses.replace(ficha, id=_id_del_enlace(self.url)))
+        varios = len(pub.elementos) >= 2
+        destino = self._destino_publicacion(pub, varios)
+        try:
+            guardadas, fallidas = self._bajar_imagenes(pub, list(pub.elementos), destino, varios)
+        finally:
+            self._quitar_si_vacia(destino, varios)
+        if not guardadas and self.modo != "imagen" and not self.cancelada and not self._motivo_parada:
+            return False  # X en «Máxima»: ni la foto bajó; se avisa el error de yt-dlp
+        self._final_publicacion(guardadas, len(guardadas), fallidas, codigo, "")
+        return True
 
-    def _correr_gdl(self, args: list[str], plazo: float, *, capturar: bool, carpeta: Path | None = None,
-                    cortes: list[str] | None = None) -> tuple[int | None, bytes]:
-        """Corre gallery-dl como el proceso de esta descarga («Cancelar» lo mata) con un vigía de plazo, tope total
-        y disco. Devuelve (código, salida); código None si no pudo arrancar."""
+    def _correr_gdl(self, args: list[str], plazo: float) -> tuple[int | None, bytes]:
+        """Corre «gallery-dl -j» como el proceso de esta descarga («Cancelar» lo mata) con un vigía de plazo y disco.
+        Devuelve (código, salida); código None si no pudo arrancar o se cortó."""
         parar = threading.Event()
         try:
             self.proceso = subprocess.Popen(
-                _comando_gdl(args), stdout=subprocess.PIPE if capturar else subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, creationflags=SIN_VENTANA, env=_entorno())
+                _comando_gdl(args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                creationflags=SIN_VENTANA, env=_entorno())
         except (OSError, ValueError) as e:
             log.warning("No se pudo abrir gallery-dl: %s", e)
             return None, b""
+        cortes: list[str] = []
         try:
             if self.cancelada:  # canceló justo mientras arrancaba
                 self.cancelar()
-            vigia = (self.proceso, parar, time.monotonic() + plazo, carpeta, cortes if cortes is not None else [])
+            proceso, salida = self.proceso, bytearray()
+
+            def pasarse() -> None:
+                cortes.append("salida")
+                log.warning("gallery-dl se detuvo: salida enorme")
+                self._detener(proceso)
+
+            lector = threading.Thread(target=_vaciar_con_tope, args=(proceso.stdout, salida, pasarse), daemon=True)
+            lector.start()
+            vigia = (proceso, parar, time.monotonic() + plazo, cortes)
             threading.Thread(target=self._vigilar_respaldo, args=vigia, daemon=True).start()
-            salida, _ = self.proceso.communicate()
-            return self.proceso.returncode, salida or b""
+            proceso.wait()
+            lector.join(ESPERA_LECTOR)
+            return (None if cortes else proceso.returncode), bytes(salida)
         finally:
             parar.set()
             self.proceso = None
 
     def _vigilar_respaldo(self, proceso: subprocess.Popen, parar: threading.Event, limite: float,
-                          carpeta: Path | None, cortes: list[str]) -> None:
-        """Plazo total y tope total por publicación (como el camino A) y margen de disco: si toca, mata el árbol."""
+                          cortes: list[str]) -> None:
+        """Plazo de la ficha y margen de disco: si toca, mata el árbol de gallery-dl."""
         while not parar.wait(VUELTA_RESPALDO):
             if proceso.poll() is not None:
                 return
-            motivo = None
             if time.monotonic() >= limite:
-                cortes.append("plazo")
-            elif carpeta is not None and _tamano_carpeta(carpeta) >= TOPE_PUBLICACION:
-                cortes.append("tope")
+                corte, motivo = "plazo", None
             elif _espacio_libre(self.carpeta) < MARGEN_DISCO:
-                motivo = "disco"
+                corte, motivo = "disco", "disco"
             else:
                 continue
-            log.warning("gallery-dl se detuvo: %s", motivo or cortes[-1])
-            self._detener(proceso, motivo)
+            # Si gallery-dl terminó justo ahora (bien), no se mató nada: su ficha vale.
+            if self._detener(proceso, motivo):
+                cortes.append(corte)
+                log.warning("gallery-dl se detuvo: %s", corte)
             return
-
-    def _guardar_respaldo(self, elegidas: list[tuple[Path, str]], titulo: str, ident: str) -> tuple[list[str], int]:
-        """Mismo guardado que el camino A: 2 o más fotos van a una subcarpeta; Negi pone cada nombre."""
-        if not elegidas:
-            return [], 0
-        varios = len(elegidas) >= 2
-        destino = Path(self.carpeta)
-        if varios:
-            sub = imagenes.recortar_para_ruta(destino, imagenes.nombre_seguro(titulo, ident), reserva=RESERVA_CARRUSEL)
-            destino = imagenes.destino_libre(destino, sub)
-        guardadas: list[str] = []
-        fallidas = 0
-        try:
-            for n, (archivo, ext) in enumerate(elegidas, start=1):
-                if self.cancelada:
-                    break
-                nombre = (imagenes.nombre_seguro(f"{n:02d}", ident, ext) if varios
-                          else imagenes.nombre_seguro(titulo, ident, ext))
-                try:
-                    nombre = imagenes.recortar_para_ruta(destino, nombre, reserva=RESERVA_REPETIDO)
-                    destino.mkdir(parents=True, exist_ok=True)
-                    guardadas.append(str(self._mover_sin_pisar(archivo, destino, nombre)))
-                except OSError as e:
-                    fallidas += 1
-                    log.warning("Una foto del respaldo no se guardó: %s", e)
-                    continue
-                self.al_evento({"tipo": "progreso", "pct": round(n / len(elegidas) * 100, 1), "vel": "", "eta": "",
-                                "parte": "imagen"})
-        finally:
-            if varios:
-                try:
-                    destino.rmdir()  # solo si quedó vacía (cancelada o nada guardado): rmdir no borra contenido
-                except OSError:
-                    pass
-        return guardadas, fallidas
 
     @staticmethod
     def _mover_sin_pisar(origen: Path, carpeta: Path, nombre: str) -> Path:
@@ -849,13 +893,6 @@ class Descarga:
                                 "texto": mensaje_amigable(ultimo_error or f"yt-dlp terminó con código {codigo}")})
         except Exception as e:  # noqa: BLE001 - la interfaz siempre debe recibir un final
             self.al_evento({"tipo": "error", "texto": mensaje_amigable(str(e))})
-
-
-def _tamano_carpeta(carpeta: Path) -> int:
-    try:
-        return sum(p.stat().st_size for p in carpeta.iterdir() if p.is_file())
-    except OSError:
-        return 0
 
 
 def _id_del_enlace(url: str) -> str:
