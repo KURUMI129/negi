@@ -381,3 +381,17 @@ def test_publicacion_lenta_se_corta_en_su_plazo_total(entorno, monkeypatch):
 def test_plantilla_del_carrusel_acota_el_id():
     # L3: un id hostil de miles de caracteres romperia la ruta (Android ya usa %(id).64B).
     assert "%(id).64B" in motor.PLANTILLA_CARRUSEL
+
+
+def test_un_fallo_inesperado_no_deja_el_enlace_en_el_registro(entorno, monkeypatch, caplog):
+    """Tanda 2.5 (privacidad): registro.py promete no guardar enlaces; del fallo queda solo el servidor."""
+    def revienta(self):
+        raise RuntimeError("inesperado")
+
+    monkeypatch.setattr(motor.Descarga, "_pedir_publicacion", revienta)
+    with caplog.at_level("ERROR"):
+        entorno.descargar(IG, "max")
+    texto = caplog.text
+    assert "Falló la descarga" in texto and "instagram.com" in texto
+    ruta = IG.split("instagram.com", 1)[1]
+    assert ruta.strip("/") and ruta not in texto

@@ -24,6 +24,8 @@ REINTENTO_ROTAR = 60  # segundos entre intentos de rotar cuando ni renombrar ni 
 
 _raiz = logging.getLogger("descargador")
 # Lo que un visor o splitlines() toman como salto de línea (o escapes de color de consola) se cambia por «?».
+# Tanda 2.5 (privacidad): de un enlace solo queda el servidor (esquema://servidor/…), venga de donde venga.
+_ENLACE = re.compile(r"(\b[A-Za-z][\w+.-]{0,15}://[^/\s'\"<>]+)[^\s'\"<>]*")
 _CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029]")
 
 
@@ -35,6 +37,7 @@ class _Formato(logging.Formatter):
         texto = super().format(record)
         if len(texto) > LARGO_MAX:
             texto = texto[:LARGO_MAX] + " …[recortado]"
+        texto = _ENLACE.sub(r"\1/…", texto)  # después de recortar: nunca sobre un texto enorme
         texto = _CONTROL.sub("?", texto.replace("\r\n", "\n").replace("\r", "\n"))
         return texto.replace("\n", "\n    ")
 

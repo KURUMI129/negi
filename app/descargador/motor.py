@@ -274,7 +274,7 @@ def _vaciar_con_tope(flujo, destino: bytearray, al_pasarse: Callable[[], None]) 
             destino += bloque
 
 
-_SIN_ENLACES = re.compile(r"(\w+://[^/\s'\"]+)[^\s'\"]*")
+_SIN_ENLACES = re.compile(r"(\b[A-Za-z][\w+.-]{0,15}://[^/\s'\"]+)[^\s'\"]*")
 COLA_STDERR = 4096  # tanda 2.5: del stderr de gallery-dl basta el final, que es donde dice por qué falló
 
 
@@ -597,7 +597,8 @@ class Descarga:
         try:
             self._trabajar_sin_red_de_seguridad()
         except Exception as e:  # noqa: BLE001 - revisión H1: la interfaz siempre recibe un final, pase lo que pase
-            log.exception("Falló la descarga de %s", self.url)
+            # Tanda 2.5 (privacidad): registro.py no guarda enlaces; solo el servidor del sitio
+            log.exception("Falló la descarga de %s", _SIN_ENLACES.sub(r"\1/…", self.url))
             self._final_publicacion([], 0, 0, -1, str(e) or "Error inesperado")
 
     def _trabajar_sin_red_de_seguridad(self) -> None:

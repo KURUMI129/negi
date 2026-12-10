@@ -125,3 +125,24 @@ def test_ataque_caracteres_de_control_no_parten_la_entrada(datos, con_registro):
     logging.getLogger("descargador").warning("%s", falso)
     texto = (datos / "registro" / registro.ARCHIVO).read_text(encoding="utf-8")
     assert len(texto.splitlines()) == 1 and "\x1b" not in texto
+
+
+def test_ningun_enlace_llega_entero_al_registro(datos, con_registro):
+    """Tanda 2.5 (privacidad): la promesa «no se guardan enlaces» vale para todo, también para el texto de una
+    excepción ajena; de un enlace queda solo el servidor. Las rutas de archivos sí se quedan."""
+    try:
+        raise OSError("HTTP Error 403 en https://www.youtube.com/watch?v=privado123&t=9")
+    except OSError:
+        logging.getLogger("descargador").exception("falló %s", "https://x.com/usuaria/status/42")
+    logging.getLogger("descargador").warning("no se pudo abrir %s", r"C:\Users\ana\Videos\clip.mp4")
+    texto = "\n".join(_lineas(datos))
+    assert "privado123" not in texto and "status/42" not in texto and "usuaria" not in texto
+    assert "www.youtube.com" in texto and "x.com" in texto and r"C:\Users\ana\Videos\clip.mp4" in texto
+
+
+def test_ataque_texto_enorme_sin_enlaces_no_cuelga_el_registro(datos, con_registro):
+    """Tanda 2.5: quitar enlaces no puede tardar más que escribir; 1 MB de letras seguidas va en un instante."""
+    import time
+    inicio = time.monotonic()
+    logging.getLogger("descargador").warning("%s", "A" * 1_000_000 + "://x")
+    assert time.monotonic() - inicio < 2
