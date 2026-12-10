@@ -1,7 +1,7 @@
 # Negi 🌱 · Descargador de videos
 
 Descarga videos de YouTube, TikTok, Facebook, X, Instagram y muchas páginas más, en la máxima
-calidad, en MP4 compatible o solo el audio en MP3. Todo pasa en tu computadora: sin páginas web
+calidad, en MP4 compatible o solo el audio en MP3. También baja fotos y carruseles. Todo pasa en tu computadora: sin páginas web
 raras, sin anuncios y sin cuentas.
 
 ## Descargar
@@ -22,6 +22,8 @@ Solo pasa la primera vez.
 ## Qué puede hacer
 
 - Cola de descargas: agrega varios videos y se bajan uno tras otro.
+- Fotos y carruseles de Instagram, TikTok, Reddit, Pinterest, X y Bluesky: cuando el enlace es de fotos
+  aparece la opción **Imagen** y se guardan todas, tal cual llegan.
 - Elegir calidad de video (Máxima, 4K, 1440p, 1080p, 720p, 480p) o de audio MP3 (Máxima, 320, 192, 128 kbps).
 - Avisa antes de descargar si no hay espacio suficiente.
 - Historial de lo descargado, con Reproducir y Abrir carpeta.
