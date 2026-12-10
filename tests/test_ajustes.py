@@ -113,3 +113,40 @@ def test_tema_clasico_se_respeta(datos):
 def test_celebrar_invalido_vuelve_a_si(datos):
     _escribir(datos, {"celebrar": "quizas"})
     assert ajustes.cargar()["celebrar"] == "si"
+
+
+# --- Tanda 2.5: la ventana y el notificador no se pisan los ajustes ---
+
+def test_actualizar_solo_cambia_las_claves_dadas(datos):
+    ajustes.guardar({**ajustes.cargar(), "tema": "clasico", "ultima_avisada": "1.5.0"})
+    resultado = ajustes.actualizar({"celebrar": "no"})
+    guardado = ajustes.cargar()
+    assert resultado == guardado
+    assert (guardado["celebrar"], guardado["tema"], guardado["ultima_avisada"]) == ("no", "clasico", "1.5.0")
+
+
+def test_ataque_ventana_y_notificador_no_se_pisan(datos, monkeypatch):
+    """La ventana tenía su copia vieja: al cambiar el tema borraba lo que el notificador acababa de anotar."""
+    from descargador import actualizador, notificador
+    from descargador.api import Api
+    api = Api()  # carga su copia ahora
+    monkeypatch.setattr(actualizador, "buscar", lambda v: {"version": "1.5.1", "notas": ""})
+    monkeypatch.setattr(notificador, "mostrar_notificacion", lambda *a: None)
+    assert notificador.revisar_y_avisar("1.5.0") == "1.5.1"
+    assert api.cambiar_tema("clasico") is True
+    guardado = ajustes.cargar()
+    assert (guardado["tema"], guardado["ultima_avisada"]) == ("clasico", "1.5.1")
+
+
+def test_hilos_a_la_vez_no_pierden_cambios(datos):
+    import threading
+
+    def poner(clave, valores):
+        for v in valores:
+            ajustes.actualizar({clave: v})
+
+    a = threading.Thread(target=poner, args=("ultima_revision", [str(i) for i in range(200)]))
+    b = threading.Thread(target=poner, args=("ultima_avisada", [f"1.{i}" for i in range(200)]))
+    a.start(); b.start(); a.join(); b.join()
+    guardado = ajustes.cargar()
+    assert (guardado["ultima_revision"], guardado["ultima_avisada"]) == ("199", "1.199")

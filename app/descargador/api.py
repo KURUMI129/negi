@@ -231,8 +231,7 @@ class Api:
         carpeta = self._ajustes["carpeta"]
         if not Path(carpeta).is_dir():
             carpeta = ajustes.cargar()["carpeta"]  # vuelve a Descargas si la carpeta ya no existe
-        self._ajustes.update(modo=modo, calidad=calidad, carpeta=carpeta)
-        self._guardar()
+        self._guardar(modo=modo, calidad=calidad, carpeta=carpeta)
         return self._cola.agregar(url.strip(), modo, int(calidad) if calidad else None, carpeta,
                                   titulo=titulo, miniatura=miniatura, lista=lista, al_frente=al_frente,
                                   subtitulos=subtitulos, recorte=recorte)
@@ -294,8 +293,7 @@ class Api:
         if not elegida:
             return None
         carpeta = elegida[0] if isinstance(elegida, (list, tuple)) else elegida
-        self._ajustes["carpeta"] = str(carpeta)
-        self._guardar()
+        self._guardar(carpeta=str(carpeta))
         return str(carpeta)
 
     def abrir_carpeta(self, archivo: str = "") -> None:
@@ -338,8 +336,7 @@ class Api:
             return "Espera a que terminen las descargas para actualizar."
         resultado = motor.actualizar_ytdlp()
         if motor.revision_hecha(resultado):
-            self._ajustes["ultima_revision"] = dt.date.today().isoformat()
-            self._guardar()
+            self._guardar(ultima_revision=dt.date.today().isoformat())
         return resultado
 
     def abrir_licencias(self) -> None:
@@ -379,23 +376,20 @@ class Api:
         """Ajustes: "miku-teto" o "clasico". Cualquier otro valor se rechaza sin guardar."""
         if not isinstance(nombre, str) or nombre not in ajustes.TEMAS:
             return False
-        self._ajustes["tema"] = nombre
-        self._guardar()
+        self._guardar(tema=nombre)
         return True
 
     def cambiar_celebracion(self, activo) -> bool:
         """Ajustes: celebración de Miku y Teto al terminar la cola. Solo acepta verdadero/falso."""
         if not isinstance(activo, bool):
             return False
-        self._ajustes["celebrar"] = "si" if activo else "no"
-        self._guardar()
+        self._guardar(celebrar="si" if activo else "no")
         return True
 
     # --- revisión automática al abrir ------------------------------------
     def cambiar_aviso_cerrada(self, activo: bool) -> bool:
         """Casilla de Ajustes: avisar de versiones nuevas aunque Negi esté cerrada (tarea diaria de Windows)."""
-        self._ajustes["aviso_cerrada"] = "si" if activo else "no"
-        self._guardar()
+        self._guardar(aviso_cerrada="si" if activo else "no")
         if not rutas.es_instalada():
             return True  # en desarrollo no se crea la tarea
         import sys
@@ -434,15 +428,16 @@ class Api:
                 if resultado.startswith("Actualizado"):
                     self._emitir({"tipo": "aviso", "texto": "Se actualizó el motor de descargas. " + resultado})
                 if motor.revision_hecha(resultado):
-                    self._ajustes["ultima_revision"] = hoy
-                    self._guardar()
+                    self._guardar(ultima_revision=hoy)
                     return
                 log.info("La revisión de yt-dlp al abrir no se completó (%s); se reintenta", resultado)
 
         threading.Thread(target=trabajo, daemon=True).start()
 
-    def _guardar(self) -> None:
+    def _guardar(self, **cambios: str) -> None:
+        """Guarda solo estas claves sobre lo que haya en el archivo (tanda 2.5: sin pisar al notificador)."""
+        self._ajustes.update(cambios)  # la ventana ve el cambio aunque el disco falle
         try:
-            ajustes.guardar(self._ajustes)
+            self._ajustes = ajustes.actualizar(cambios)
         except OSError as e:
             log.warning("No se pudieron guardar los ajustes: %s", e)

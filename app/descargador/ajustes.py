@@ -75,8 +75,22 @@ def cargar() -> dict:
     return a
 
 
+def _escribir(a: dict) -> None:
+    temporal = _archivo().with_suffix(".tmp")
+    temporal.write_text(json.dumps(a, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporal.replace(_archivo())
+
+
 def guardar(a: dict) -> None:
     with _candado:
-        temporal = _archivo().with_suffix(".tmp")
-        temporal.write_text(json.dumps(a, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporal.replace(_archivo())
+        _escribir(a)
+
+
+def actualizar(cambios: dict) -> dict:
+    """Tanda 2.5: lee lo guardado, cambia solo estas claves y lo guarda; devuelve el resultado. Así la ventana no
+    borra lo que anotó el notificador (o al revés) con una copia vieja. El notificador corre en otro proceso: entre
+    los dos solo queda el hueco de un instante, no el de toda la sesión."""
+    with _candado:
+        a = {**cargar(), **cambios}
+        _escribir(a)
+        return a

@@ -67,9 +67,8 @@ def revisar_y_avisar(version_local: str) -> str | None:
         return None
     mostrar_notificacion(f"Negi {info['version']} ya está disponible",
                          "Abre Negi y pulsa «Actualizar» para tener lo más nuevo.")
-    a["ultima_avisada"] = info["version"]
     try:
-        ajustes.guardar(a)
+        ajustes.actualizar({"ultima_avisada": info["version"]})  # tanda 2.5: solo esta clave
     except OSError:
         pass
     return info["version"]
