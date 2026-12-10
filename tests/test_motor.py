@@ -582,3 +582,42 @@ def test_tras_cerrar_negi_no_arranca_otro_yt_dlp_U(monkeypatch, datos, tmp_path)
     motor.detener_al_cerrar(espera=0)
     resultado = motor.actualizar_ytdlp()
     assert lanzados == [] and not motor.revision_hecha(resultado)
+
+
+import subprocess  # noqa: E402 - solo para las pruebas de la tanda 2.5
+
+
+# --- Tanda 2.5: la vista previa y --version también apartan yt-dlp.exe (que -U no lo cambie a medias) ---
+
+def _ejecutar_que_intenta_actualizar(vistos, salida=b'{"title": "t", "formats": [{"height": 720}]}'):
+    def ejecutar(args, timeout):
+        if not vistos:  # solo la primera llamada (la de la vista o --version); -U volvería a entrar aquí
+            vistos.append(None)
+            vistos[0] = motor.actualizar_ytdlp()
+        return subprocess.CompletedProcess(args, 0, salida, b"")
+    return ejecutar
+
+
+def test_vista_previa_ocupa_ytdlp(monkeypatch):
+    vistos = []
+    monkeypatch.setattr(motor, "_ejecutar", _ejecutar_que_intenta_actualizar(vistos))
+    motor.vista_previa("https://www.youtube.com/watch?v=x")
+    assert vistos == [motor.OCUPADO_DESCARGANDO]
+    assert motor._en_uso == 0
+
+
+def test_version_ocupa_ytdlp(monkeypatch):
+    vistos = []
+    monkeypatch.setattr(motor, "_ejecutar", _ejecutar_que_intenta_actualizar(vistos, b"2026.12.06\n"))
+    assert motor.version_ytdlp() == "2026.12.06"
+    assert vistos == [motor.OCUPADO_DESCARGANDO]
+    assert motor._en_uso == 0
+
+
+def test_vista_previa_suelta_ytdlp_aunque_falle(monkeypatch):
+    def lento(args, timeout):
+        raise subprocess.TimeoutExpired(args, timeout)
+    monkeypatch.setattr(motor, "_ejecutar", lento)
+    with pytest.raises(motor.ErrorDescarga):
+        motor.vista_previa("https://www.youtube.com/watch?v=x")
+    assert motor._en_uso == 0

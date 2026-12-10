@@ -371,7 +371,8 @@ def _vista_ytdlp(url: str) -> dict:
         # Tanda 72: solo en sitios que publican fotos, una ficha sin video no es un error (las fotos vienen en
         # «thumbnails»). En los demás sigue el error de siempre, con su mensaje (p. ej. un directo que no empieza).
         extra = ["--ignore-no-formats-error"] if imagenes.puede_tener_imagenes(url) else []
-        r = _ejecutar([*_comunes(), "-J", *extra, "--no-playlist", "--flat-playlist", "--", url], timeout=ESPERA_VISTA)
+        r = _ejecutar_apartando([*_comunes(), "-J", *extra, "--no-playlist", "--flat-playlist", "--", url],
+                                ESPERA_VISTA)
     except subprocess.TimeoutExpired:
         raise ErrorDescarga("La conexión tardó demasiado. Inténtalo de nuevo.") from None
     salida = r.stdout.decode("utf-8", "replace")
@@ -906,7 +907,7 @@ def _id_del_enlace(url: str) -> str:
 
 def version_ytdlp() -> str:
     try:
-        return _ejecutar(["--version"], timeout=30).stdout.decode().strip()
+        return _ejecutar_apartando(["--version"], 30).stdout.decode().strip()
     except (OSError, subprocess.TimeoutExpired):
         return "?"
 
@@ -970,6 +971,16 @@ def _anotar_uso(cancelada: Callable[[], bool]) -> bool:
     finally:
         _candado_actualizar.release()
     return True
+
+
+def _ejecutar_apartando(args: list[str], timeout: float) -> subprocess.CompletedProcess:
+    """Tanda 2.5: como _ejecutar, pero anotado en _en_uso igual que una descarga, para que -U no cambie
+    yt-dlp.exe mientras la vista previa o --version lo tienen abierto."""
+    _anotar_uso(lambda: False)
+    try:
+        return _ejecutar(args, timeout=timeout)
+    finally:
+        _soltar_uso()
 
 
 def _soltar_uso() -> None:
