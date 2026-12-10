@@ -289,6 +289,51 @@ def test_goteo_lento_responde_a_cancelar(bajar):
     assert time.monotonic() - inicio < 5
 
 
+@pytest.fixture
+def saludo_eterno():
+    """Servidor TCP que acepta y nunca contesta al ClientHello: el saludo TLS se queda esperando."""
+    import socket
+    servidor = socket.socket()
+    servidor.bind(("127.0.0.1", 0))
+    servidor.listen(4)
+    abiertas = []
+    parar = threading.Event()
+
+    def aceptar():
+        servidor.settimeout(0.2)
+        while not parar.is_set():
+            try:
+                abiertas.append(servidor.accept()[0])
+            except OSError:
+                pass
+
+    threading.Thread(target=aceptar, daemon=True).start()
+    yield servidor.getsockname()[1]
+    parar.set()
+    for s in abiertas:
+        s.close()
+    servidor.close()
+
+
+def test_ataque_saludo_tls_eterno_se_corta_al_cancelar(saludo_eterno, tmp_path):
+    """Tanda 2.5: el vigía también corta mientras el servidor alarga el saludo TLS (antes esperaba 15 s)."""
+    inicio = time.monotonic()
+    with pytest.raises(ImagenRechazada, match="Cancelada"):
+        red_imagenes.bajar(f"https://imagenes.test:{saludo_eterno}/a.jpg", {}, tmp_path / "img.part",
+                           parar=lambda: time.monotonic() - inicio > 0.5, permitida=lambda ip: True,
+                           resolver=lambda h, p: ["127.0.0.1"])
+    assert time.monotonic() - inicio < 2
+
+
+def test_ataque_saludo_tls_eterno_respeta_el_plazo(saludo_eterno, tmp_path, monkeypatch):
+    monkeypatch.setattr(red_imagenes, "PLAZO_TOTAL", 1)
+    inicio = time.monotonic()
+    with pytest.raises(ImagenRechazada):
+        red_imagenes.bajar(f"https://imagenes.test:{saludo_eterno}/a.jpg", {}, tmp_path / "img.part",
+                           permitida=lambda ip: True, resolver=lambda h, p: ["127.0.0.1"])
+    assert time.monotonic() - inicio < 3
+
+
 def test_dns_lento_respeta_el_plazo(bajar, monkeypatch):
     """M2: un DNS que no contesta no deja la descarga colgada."""
     monkeypatch.setattr(red_imagenes, "PLAZO_TOTAL", 1)

@@ -113,7 +113,10 @@ class _ConexionFija(http.client.HTTPSConnection):
 
     def connect(self) -> None:
         crudo = socket.create_connection((self._ip, self.port), self.timeout)
-        self.sock = self._context.wrap_socket(crudo, server_hostname=self.host)
+        # Tanda 2.5: el socket TLS queda a la vista del vigía ANTES del saludo; si no, Cancelar esperaba
+        # TIEMPO_LECTURA. wrap_socket le quita el descriptor a «crudo», así que cerrar «crudo» no servía.
+        self.sock = self._context.wrap_socket(crudo, server_hostname=self.host, do_handshake_on_connect=False)
+        self.sock.do_handshake()
 
 
 def _resolver_con_plazo(host: str, puerto: int, resolver: Callable[[str, int], list[str]],
