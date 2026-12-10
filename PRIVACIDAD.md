@@ -2,7 +2,7 @@
 
 Vigente desde el 10 de diciembre de 2026.
 
-Esta política cubre las dos versiones de Negi: la app para Windows y la app para Android. Negi es un proyecto de código abierto que publica KURUMI129 en GitHub (https://github.com/KURUMI129/negi). En este texto, "Negi" o "la app" se refiere a las dos versiones y "la desarrolladora" a quien la publica.
+Esta política cubre las dos versiones de Negi: la app para Windows y la app para Android. Negi es un proyecto gratuito, con su código a la vista, que publica KURUMI129 en GitHub (https://github.com/KURUMI129/negi). En este texto, "Negi" o "la app" se refiere a las dos versiones y "la desarrolladora" a quien la publica.
 
 ## Resumen
 
@@ -66,7 +66,7 @@ Para cualquier duda sobre privacidad, abre un *issue* en https://github.com/KURU
 
 Effective as of December 10, 2026.
 
-This policy covers both versions of Negi: the Windows app and the Android app. Negi is an open source project published by KURUMI129 on GitHub (https://github.com/KURUMI129/negi). Here, "Negi" or "the app" means both versions, and "the developer" means the person who publishes it.
+This policy covers both versions of Negi: the Windows app and the Android app. Negi is a free project, with its code publicly visible, published by KURUMI129 on GitHub (https://github.com/KURUMI129/negi). Here, "Negi" or "the app" means both versions, and "the developer" means the person who publishes it.
 
 ## Summary
 

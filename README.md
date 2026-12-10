@@ -32,6 +32,8 @@ Solo pasa la primera vez.
 
 Descarga solo contenido que tengas derecho a guardar.
 
+Negi no recoge datos ni los manda a ningún lado: lee la [política de privacidad](PRIVACIDAD.md).
+
 ## Créditos y licencias
 
 - El nombre "Negi" (ネギ) es el cebollín que siempre lleva Hatsune Miku.
