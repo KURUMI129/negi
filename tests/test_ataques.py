@@ -669,7 +669,7 @@ def _api_revisando(monkeypatch, resultado="Ya tienes la versión más reciente."
     monkeypatch.setattr(motor, "actualizar_ytdlp", lambda: llamadas.__setitem__("motor", llamadas["motor"] + 1)
                         or resultado)
     api = Api()
-    monkeypatch.setattr(api, "_guardar", lambda: None)
+    monkeypatch.setattr(api, "_guardar", lambda **cambios: api._ajustes.update(cambios))  # solo en memoria
     return api, llamadas
 
 
@@ -747,7 +747,7 @@ def test_instaladores_viejos_se_borran_y_lo_ajeno_no(monkeypatch, tmp_path):
 def test_buscar_actualizacion_a_mano_que_falla_no_cuenta_como_hecha(datos, monkeypatch):
     monkeypatch.setattr(motor, "actualizar_ytdlp", lambda: "No se pudo buscar actualizaciones. Revisa tu conexión.")
     api = Api()
-    monkeypatch.setattr(api, "_guardar", lambda: None)
+    monkeypatch.setattr(api, "_guardar", lambda **cambios: None)
     api._ajustes.pop("ultima_revision", None)
     api.buscar_actualizacion()
     assert "ultima_revision" not in api._ajustes
@@ -852,12 +852,13 @@ def test_guardar_ajustes_que_falla_queda_en_el_registro(datos, monkeypatch, capl
     from descargador import ajustes
     api = Api()
 
-    def bloqueado(_a):
+    def bloqueado(_cambios):
         raise PermissionError("OneDrive tiene el archivo abierto")
 
-    monkeypatch.setattr(ajustes, "guardar", bloqueado)
+    monkeypatch.setattr(ajustes, "actualizar", bloqueado)  # tanda 2.5: se guarda por clave
     with caplog.at_level("WARNING", logger="descargador"):
-        api._guardar()
+        api._guardar(tema="clasico")
+    assert api._ajustes["tema"] == "clasico"  # la ventana conserva el cambio aunque el disco falle
     assert any("OneDrive" in r.getMessage() for r in caplog.records)
 
 
