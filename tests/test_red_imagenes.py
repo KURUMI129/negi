@@ -349,3 +349,13 @@ def test_jpeg_con_exif_grande_se_acepta(bajar):
     foto = jpeg()
     RUTAS["/exif.jpg"] = (200, {}, foto[:2] + app1 + app1 + foto[2:])
     assert bajar("/exif.jpg") == "jpg"
+
+
+def test_saludo_tls_fallido_cierra_el_socket(saludo_eterno):
+    """Revisión final 2.5: si el saludo falla, el socket TLS se cierra ya (antes quedaba hasta el recolector)."""
+    import ssl
+    conexion = red_imagenes._ConexionFija("127.0.0.1", "imagenes.test", saludo_eterno, ssl.create_default_context())
+    conexion.timeout = 0.3
+    with pytest.raises(OSError):
+        conexion.connect()
+    assert conexion.sock is None

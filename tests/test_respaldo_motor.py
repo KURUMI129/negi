@@ -485,3 +485,15 @@ def test_fallo_de_gallery_dl_en_la_descarga_queda_en_el_registro(entorno, gdl, m
     with caplog.at_level("WARNING"):
         entorno.descargar(TUIT, "imagen")
     assert "404 no encontrado" in caplog.text
+
+
+def test_el_registro_no_guarda_enlaces_de_gallery_dl(gdl, monkeypatch, caplog):
+    """Revisión final 2.5: registro.py promete no guardar enlaces; del error de gallery-dl queda solo el servidor."""
+    _ytdlp_falla(monkeypatch)
+    gdl.ficha([])
+    monkeypatch.setenv("NEGI_GDL_J_CODIGO", "1")
+    monkeypatch.setenv("NEGI_GDL_STDERR", "HttpError: '403 Forbidden' for 'https://cdn.prueba/v/foto.jpg?oe=firma123'")
+    with caplog.at_level("WARNING"), pytest.raises(motor.ErrorDescarga):
+        motor.vista_previa(TUIT)
+    assert "403 Forbidden" in caplog.text and "cdn.prueba" in caplog.text
+    assert "firma123" not in caplog.text and "foto.jpg" not in caplog.text

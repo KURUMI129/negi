@@ -1,4 +1,8 @@
+import json
+import os
 from pathlib import Path
+
+import pytest
 
 from descargador import ajustes
 
@@ -150,3 +154,58 @@ def test_hilos_a_la_vez_no_pierden_cambios(datos):
     a.start(); b.start(); a.join(); b.join()
     guardado = ajustes.cargar()
     assert (guardado["ultima_revision"], guardado["ultima_avisada"]) == ("199", "1.199")
+
+
+# --- Revisión final de la tanda 2.5 ---
+
+def test_actualizar_no_guarda_los_de_fabrica_si_leer_falla(datos, monkeypatch):
+    """Importante 1: un PermissionError al leer no debe convertirse en «ajustes de fábrica» guardados."""
+    ajustes.guardar({**ajustes.cargar(), "tema": "clasico", "aviso_cerrada": "no"})
+    leer = Path.read_text
+
+    def bloqueado(self, *a, **k):
+        if self.name == "ajustes.json":
+            raise PermissionError("el antivirus lo tiene abierto")
+        return leer(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", bloqueado)
+    with pytest.raises(OSError):
+        ajustes.actualizar({"celebrar": "no"})
+    monkeypatch.setattr(Path, "read_text", leer)
+    a = ajustes.cargar()
+    assert (a["tema"], a["aviso_cerrada"]) == ("clasico", "no")
+
+
+def test_actualizar_respeta_la_carpeta_de_un_disco_desconectado(datos):
+    archivo = datos / "ajustes.json"
+    datos.mkdir(parents=True, exist_ok=True)
+    archivo.write_text(json.dumps({"carpeta": "Z:/disco-externo/videos", "tema": "clasico"}), encoding="utf-8")
+    ajustes.actualizar({"celebrar": "no"})
+    guardado = json.loads(archivo.read_text(encoding="utf-8"))
+    assert guardado["carpeta"] == "Z:/disco-externo/videos" and guardado["celebrar"] == "no"
+
+
+ESCRITOR = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from descargador import ajustes
+for i in range(40):
+    if sys.argv[2] == "tema":
+        ajustes.actualizar({"tema": "clasico" if i % 2 else "miku-teto"})
+    else:
+        ajustes.actualizar({"ultima_avisada": f"1.5.{i}"})
+"""
+
+
+def test_ataque_dos_procesos_guardan_a_la_vez(datos):
+    """Importante 2: la ventana y el notificador son procesos distintos; ninguno pierde su cambio ni falla."""
+    import subprocess
+    import sys as _sys
+    app = str(Path(__file__).resolve().parent.parent / "app")
+    entorno = {**os.environ, "DESCARGADOR_DATOS": str(datos)}
+    procesos = [subprocess.Popen([_sys.executable, "-c", ESCRITOR, app, clave], env=entorno,
+                                 stderr=subprocess.PIPE) for clave in ("tema", "avisada")]
+    errores = [p.communicate(timeout=120)[1].decode("utf-8", "replace") for p in procesos]
+    assert [p.returncode for p in procesos] == [0, 0], errores
+    guardado = json.loads((datos / "ajustes.json").read_text(encoding="utf-8"))
+    assert (guardado["tema"], guardado["ultima_avisada"]) == ("clasico", "1.5.39")

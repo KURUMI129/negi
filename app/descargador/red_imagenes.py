@@ -116,7 +116,12 @@ class _ConexionFija(http.client.HTTPSConnection):
         # Tanda 2.5: el socket TLS queda a la vista del vigía ANTES del saludo; si no, Cancelar esperaba
         # TIEMPO_LECTURA. wrap_socket le quita el descriptor a «crudo», así que cerrar «crudo» no servía.
         self.sock = self._context.wrap_socket(crudo, server_hostname=self.host, do_handshake_on_connect=False)
-        self.sock.do_handshake()
+        try:
+            self.sock.do_handshake()
+        except BaseException:  # wrap_socket con el saludo dentro lo cerraba solo; así sigue igual
+            self.sock.close()
+            self.sock = None
+            raise
 
 
 def _resolver_con_plazo(host: str, puerto: int, resolver: Callable[[str, int], list[str]],

@@ -1,5 +1,6 @@
-from pathlib import Path
 import threading
+import time
+from pathlib import Path
 
 import pytest
 
@@ -616,8 +617,25 @@ def test_version_ocupa_ytdlp(monkeypatch):
 
 def test_vista_previa_suelta_ytdlp_aunque_falle(monkeypatch):
     def lento(args, timeout):
+        assert motor._en_uso == 1  # mientras corre, yt-dlp está apartado
         raise subprocess.TimeoutExpired(args, timeout)
     monkeypatch.setattr(motor, "_ejecutar", lento)
     with pytest.raises(motor.ErrorDescarga):
         motor.vista_previa("https://www.youtube.com/watch?v=x")
+    assert motor._en_uso == 0
+
+
+def test_vista_previa_no_espera_sin_fin_a_la_actualizacion(monkeypatch):
+    """Revisión final 2.5: si -U tiene yt-dlp, la vista avisa en segundos en vez de quedarse cargando minutos."""
+    monkeypatch.setattr(motor, "ESPERA_APARTAR", 0.3)
+    monkeypatch.setattr(motor, "_ejecutar", lambda args, timeout: pytest.fail("no debía abrir yt-dlp"))
+    motor._candado_actualizar.acquire()
+    try:
+        inicio = time.monotonic()
+        with pytest.raises(motor.ErrorDescarga, match="actualizando"):
+            motor.vista_previa("https://www.youtube.com/watch?v=x")
+        assert motor.version_ytdlp() == motor.VERSION_ACTUALIZANDO
+        assert time.monotonic() - inicio < 2
+    finally:
+        motor._candado_actualizar.release()
     assert motor._en_uso == 0

@@ -58,6 +58,10 @@ ESPERA_RESTAURAR = 10  # segundos que el cierre espera a que -U, ya detenido, de
 log = logging.getLogger(__name__)
 
 
+class MotorOcupado(Exception):
+    """-U tiene yt-dlp.exe y no lo soltó a tiempo (revisión final de la tanda 2.5)."""
+
+
 class ErrorDescarga(Exception):
     """Error ya traducido a un mensaje entendible."""
 
@@ -270,6 +274,7 @@ def _vaciar_con_tope(flujo, destino: bytearray, al_pasarse: Callable[[], None]) 
             destino += bloque
 
 
+_SIN_ENLACES = re.compile(r"(\w+://[^/\s'\"]+)[^\s'\"]*")
 COLA_STDERR = 4096  # tanda 2.5: del stderr de gallery-dl basta el final, que es donde dice por qué falló
 
 
@@ -293,6 +298,7 @@ def _anotar_fallo_gdl(codigo: int | None, hilo: threading.Thread, cola: bytearra
     hilo.join(ESPERA_LECTOR)
     if codigo not in (0, None):
         texto = bytes(cola).decode("utf-8", "replace").strip() or "sin mensaje"
+        texto = _SIN_ENLACES.sub(r"\1/…", texto)  # registro.py no guarda enlaces: solo el servidor
         log.warning("gallery-dl salió con %s: %s", codigo, texto)
 
 
@@ -351,6 +357,9 @@ def detener_al_cerrar(espera: float = 5) -> None:
         log.warning("Negi se cerró antes de que la actualización de yt-dlp terminara de revisarse")
 
 
+ESPERA_APARTAR = 5  # segundos que la vista previa o «--version» esperan a que -U suelte yt-dlp
+ACTUALIZANDO_MOTOR = "Se está actualizando el motor de descargas. Inténtalo en un momento."
+VERSION_ACTUALIZANDO = "actualizando…"
 ESPERA_VISTA = 45  # segundos para la ficha de la vista previa (yt-dlp y, si hace falta, gallery-dl)
 
 
@@ -401,6 +410,8 @@ def _vista_ytdlp(url: str) -> dict:
         extra = ["--ignore-no-formats-error"] if imagenes.puede_tener_imagenes(url) else []
         r = _ejecutar_apartando([*_comunes(), "-J", *extra, "--no-playlist", "--flat-playlist", "--", url],
                                 ESPERA_VISTA)
+    except MotorOcupado:
+        raise ErrorDescarga(ACTUALIZANDO_MOTOR) from None
     except subprocess.TimeoutExpired:
         raise ErrorDescarga("La conexión tardó demasiado. Inténtalo de nuevo.") from None
     salida = r.stdout.decode("utf-8", "replace")
@@ -938,6 +949,8 @@ def _id_del_enlace(url: str) -> str:
 def version_ytdlp() -> str:
     try:
         return _ejecutar_apartando(["--version"], 30).stdout.decode().strip()
+    except MotorOcupado:
+        return VERSION_ACTUALIZANDO
     except (OSError, subprocess.TimeoutExpired):
         return "?"
 
@@ -1006,7 +1019,9 @@ def _anotar_uso(cancelada: Callable[[], bool]) -> bool:
 def _ejecutar_apartando(args: list[str], timeout: float) -> subprocess.CompletedProcess:
     """Tanda 2.5: como _ejecutar, pero anotado en _en_uso igual que una descarga, para que -U no cambie
     yt-dlp.exe mientras la vista previa o --version lo tienen abierto."""
-    _anotar_uso(lambda: False)
+    limite = time.monotonic() + ESPERA_APARTAR
+    if not _anotar_uso(lambda: time.monotonic() > limite):  # sin tope, la vista podía esperar 4 min a -U
+        raise MotorOcupado
     try:
         return _ejecutar(args, timeout=timeout)
     finally:
