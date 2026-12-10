@@ -5,14 +5,14 @@
 # Para cambiar de versión: actualizar la versión y su huella, y contrastar la huella nueva con la que publica el
 # proyecto para esa versión (yt-dlp: la lista de sumas del release; gyan.dev: la suma junto al paquete; deno: la
 # suma junto al zip). Se contrasta a mano, una vez; el script nunca las baja.
-# Huellas de 2026-12-06, contrastadas así con cada proyecto.
+# Huellas de 2026-12-10, contrastadas así con cada proyecto.
 . (Join-Path $PSScriptRoot 'huellas.ps1')
 
-$VerYtDlp = @{ Version = '2026.10.26'; Sha256 = 'f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d'
+$VerYtDlp = @{ Version = '2026.12.06'; Sha256 = 'ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5'
             Licencia = '7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c' }
-$VerFfmpeg = @{ Version = '9.0.2'; Sha256 = '60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba'
+$VerFfmpeg = @{ Version = '9.1'; Sha256 = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd'
              Licencia = '8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903' }
-$VerDeno = @{ Version = '2.9.8'; Sha256 = 'cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf'
+$VerDeno = @{ Version = '2.9.9'; Sha256 = 'efdeb5d780faba02b4af2dddaaae6b360c188f97f0e43774df56e0240b7aeade'
            Licencia = 'f62497fffecc0852960c8d3e6934b9db86d16396e9b604072e923892cae3a588' }
 # Tanda 72.1 (2026-12-09): huella contrastada con el SHA256SUMS del release de Codeberg; la de la licencia, con la
 # del LICENSE que trae la wheel de PyPI. Sin actualizador propio: cambia con cada versión de Negi.
