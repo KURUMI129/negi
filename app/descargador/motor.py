@@ -270,10 +270,37 @@ def _vaciar_con_tope(flujo, destino: bytearray, al_pasarse: Callable[[], None]) 
             destino += bloque
 
 
+COLA_STDERR = 4096  # tanda 2.5: del stderr de gallery-dl basta el final, que es donde dice por qué falló
+
+
+def _leer_cola(flujo, destino: bytearray, tope: int = COLA_STDERR) -> None:
+    """Lee el stderr entero (si nadie lo lee, gallery-dl se bloquea) y guarda solo los últimos `tope` bytes."""
+    while bloque := flujo.read1(65536):
+        destino += bloque
+        if len(destino) > tope:
+            del destino[:-tope]
+
+
+def _leer_stderr(proceso: subprocess.Popen) -> tuple[threading.Thread, bytearray]:
+    cola: bytearray = bytearray()
+    hilo = threading.Thread(target=_leer_cola, args=(proceso.stderr, cola), daemon=True)
+    hilo.start()
+    return hilo, cola
+
+
+def _anotar_fallo_gdl(codigo: int | None, hilo: threading.Thread, cola: bytearray) -> None:
+    """Si gallery-dl salió con error, el registro guarda lo último que dijo (antes solo quedaba «falló»)."""
+    hilo.join(ESPERA_LECTOR)
+    if codigo not in (0, None):
+        texto = bytes(cola).decode("utf-8", "replace").strip() or "sin mensaje"
+        log.warning("gallery-dl salió con %s: %s", codigo, texto)
+
+
 def _correr_gdl_con_tope(comando: list[str], espera: float) -> tuple[int | None, bytes]:
     """gallery-dl de la vista previa: (código, salida); código None si tardó demasiado o su salida pasó el tope."""
-    p = subprocess.Popen(comando, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+    p = subprocess.Popen(comando, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                          creationflags=SIN_VENTANA, env=_entorno())
+    hilo_error, cola = _leer_stderr(p)
     with _candado_vivos:
         _vivos.add(p)
     salida: bytearray = bytearray()
@@ -298,6 +325,7 @@ def _correr_gdl_con_tope(comando: list[str], espera: float) -> tuple[int | None,
         with _candado_vivos:
             _vivos.discard(p)
     lector.join(ESPERA_LECTOR)
+    _anotar_fallo_gdl(p.returncode, hilo_error, cola)
     return (None if cortes else p.returncode), bytes(salida)
 
 
@@ -801,12 +829,13 @@ class Descarga:
         parar = threading.Event()
         try:
             self.proceso = subprocess.Popen(
-                _comando_gdl(args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                _comando_gdl(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                 creationflags=SIN_VENTANA, env=_entorno())
         except (OSError, ValueError) as e:
             log.warning("No se pudo abrir gallery-dl: %s", e)
             return None, b""
         cortes: list[str] = []
+        hilo_error, cola = _leer_stderr(self.proceso)
         try:
             if self.cancelada:  # canceló justo mientras arrancaba
                 self.cancelar()
@@ -823,6 +852,7 @@ class Descarga:
             threading.Thread(target=self._vigilar_respaldo, args=vigia, daemon=True).start()
             proceso.wait()
             lector.join(ESPERA_LECTOR)
+            _anotar_fallo_gdl(None if self.cancelada else proceso.returncode, hilo_error, cola)
             return (None if cortes else proceso.returncode), bytes(salida)
         finally:
             parar.set()

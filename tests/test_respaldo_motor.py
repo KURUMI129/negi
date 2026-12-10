@@ -31,6 +31,8 @@ if os.environ.get("NEGI_GDL_COLGAR"):
     while True:
         time.sleep(0.1)
 print(open(os.environ["NEGI_GDL_FICHA"], encoding="utf-8").read())
+if os.environ.get("NEGI_GDL_STDERR"):
+    sys.stderr.write(os.environ["NEGI_GDL_STDERR"])
 sys.exit(int(os.environ.get("NEGI_GDL_J_CODIGO", "0")))
 """
 
@@ -453,3 +455,33 @@ def test_respaldo_sin_ficha_de_fotos_en_maxima_no_baja_nada(entorno, gdl, monkey
     fin = entorno.descargar(TUIT, "max")[-1]
     assert fin == {"tipo": "error", "texto": motor.mensaje_amigable("ERROR: Private video")}
     assert entorno.bajadas == [] and _solo_ficha(gdl)
+
+
+# --- Tanda 2.5: si gallery-dl falla, el registro dice por qué ---
+
+def test_leer_cola_guarda_solo_el_final():
+    import io
+    datos = b"x" * (10 * 1024 * 1024) + b"ERROR: el final"
+    destino = bytearray()
+    motor._leer_cola(io.BufferedReader(io.BytesIO(datos)), destino)
+    assert len(destino) == motor.COLA_STDERR and bytes(destino).endswith(b"ERROR: el final")
+
+
+def test_fallo_de_gallery_dl_en_la_vista_queda_en_el_registro(gdl, monkeypatch, caplog):
+    _ytdlp_falla(monkeypatch)
+    gdl.ficha([])
+    monkeypatch.setenv("NEGI_GDL_J_CODIGO", "1")
+    monkeypatch.setenv("NEGI_GDL_STDERR", "[gallery-dl][error] sin red")
+    with caplog.at_level("WARNING"), pytest.raises(motor.ErrorDescarga):
+        motor.vista_previa(TUIT)
+    assert "sin red" in caplog.text
+
+
+def test_fallo_de_gallery_dl_en_la_descarga_queda_en_el_registro(entorno, gdl, monkeypatch, caplog):
+    entorno.usar_ficha(datos=TUIT_SIN_FORMATOS)
+    gdl.ficha([])
+    monkeypatch.setenv("NEGI_GDL_J_CODIGO", "1")
+    monkeypatch.setenv("NEGI_GDL_STDERR", "[gallery-dl][error] 404 no encontrado")
+    with caplog.at_level("WARNING"):
+        entorno.descargar(TUIT, "imagen")
+    assert "404 no encontrado" in caplog.text
