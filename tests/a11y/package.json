@@ -1,0 +1,8 @@
+{
+  "name": "negi-pruebas-accesibilidad",
+  "private": true,
+  "description": "Solo para las pruebas: axe-core revisa la interfaz de PC (tests/test_accesibilidad.py).",
+  "dependencies": {
+    "axe-core": "4.14.1"
+  }
+}

@@ -11,3 +11,4 @@ __pycache__/
 *.pyc
 empaquetado/icono.ico
 empaquetado/icono.png
+tests/a11y/node_modules/
