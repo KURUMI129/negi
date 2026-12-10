@@ -105,7 +105,9 @@ body {
   font-size: 14px;
   line-height: 1.45;
   color: var(--texto);
-  background: radial-gradient(120% 70% at 0% 0%, var(--fondo-2), var(--fondo) 60%);
+  /* Tanda 2.5 (axe): color sólido debajo del degradado, como en Miku × Teto; sin él, lo que queda bajo el borde
+     de la ventana no tiene un fondo que se pueda medir. A la vista no cambia nada. */
+  background: radial-gradient(120% 70% at 0% 0%, var(--fondo-2), var(--fondo) 60%), var(--fondo);
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
@@ -196,6 +198,8 @@ input[type=url][aria-invalid=true] { border-bottom-color: var(--peligro); }
 .formato-caja:hover { border-color: var(--acento); }
 .formato input:checked + .formato-caja { border-color: var(--acento); background: var(--acento-suave); box-shadow: inset 0 0 0 1px var(--acento); }
 .formato input:checked + .formato-caja svg { color: var(--acento); }
+/* Tanda 2.5 (axe): sobre el teal oscuro el gris secundario quedaba en 4.47:1; elegido, el texto sube de contraste. */
+.formato input:checked + .formato-caja .formato-desc { color: var(--texto); }
 .formato input:focus-visible + .formato-caja { outline: 2px solid var(--acento); outline-offset: 2px; }
 
 /* Destino */
