@@ -177,3 +177,20 @@ def test_gallerydl_nunca_con_actualizar():
             assert llamada.startswith(("respaldo.argumentos(", "args: list", "args)")), (py.name, llamada)
         for llamada in re.findall(r"self\._correr_gdl\((.*)", texto):
             assert llamada.startswith("respaldo.argumentos("), (py.name, llamada)
+
+
+def test_la_version_es_la_misma_en_los_tres_archivos():
+    """Tanda 2.5: la app, el ejecutable y el instalador dicen la misma versión, y es la que se va a publicar."""
+    from descargador import VERSION
+    spec = re.findall(r'StringStruct\("(?:File|Product)Version", "([^"]+)"\)', _leer(EMPAQUETADO / "app.spec"))
+    iss = re.findall(r'#define Version "([^"]+)"', _leer(EMPAQUETADO / "instalador.iss"))
+    assert VERSION == "1.5.1"
+    assert spec == [VERSION, VERSION] and iss == [VERSION]
+
+
+def test_la_version_numerica_del_exe_coincide():
+    """Windows muestra filevers/prodvers en Propiedades → Detalles; también tienen que decir 1.5.1."""
+    from descargador import VERSION
+    numeros = tuple(int(n) for n in VERSION.split(".")) + (0,)
+    tuplas = re.findall(r"(?:filevers|prodvers)=\(([^)]*)\)", _leer(EMPAQUETADO / "app.spec"))
+    assert [tuple(int(n) for n in t.split(",")) for t in tuplas] == [numeros, numeros]
